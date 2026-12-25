@@ -22,11 +22,11 @@
 }
 
 .entity-environment-wireless-thermometer .title-row .rssi-data {
-    color: grey;
+    color: gray;
 }
 
 .entity-environment-wireless-thermometer .title-row .battery-data {
-    color: grey;
+    color: gray;
     margin-left: 5px;
 }
 
@@ -62,7 +62,7 @@
     flex: 5 1 auto;
     text-align: right;
     font-size: 11pt;
-    color: grey;
+    color: gray;
 }
 
 
@@ -98,7 +98,7 @@
 }
 
 .entity-environment-wireless-thermometer .extremes .timestamp {
-    color: grey;
+    color: gray;
     flex: 5 1 auto;
     text-align: right;
     font-size: 11pt;

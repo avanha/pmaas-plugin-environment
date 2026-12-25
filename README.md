@@ -12,7 +12,7 @@ The idea is to re-use the same interface for multiple sensors.
 
 ## Groups
 
-The plugin's card for a thermometer or thermostat has more on it than the source plugin's own (the Bluetooth plugin's, the Nest plugin's), so an assembly that organises entities into groups (the groups plugin) can hold this plugin's entity instead of the source's. `Of` takes what the source plugin's config gave back and says which entity of this plugin shows it:
+The plugin's card for a thermometer or thermostat has more on it than the source plugin's own (the Bluetooth plugin's, the Nest plugin's), so an assembly that organizes entities into groups (the groups plugin) can hold this plugin's entity instead of the source's. `Of` takes what the source plugin's config gave back and says which entity of this plugin shows it:
 
 ```go
 environmentConfig := environment.NewPluginConfig()

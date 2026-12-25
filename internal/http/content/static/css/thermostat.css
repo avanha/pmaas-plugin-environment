@@ -23,7 +23,7 @@
     margin-left: 8px;
 }
 
-/* Grey (off) means Mode doesn't include this function at all. Colored (.configured, same red/blue as the
+/* Gray (off) means Mode doesn't include this function at all. Colored (.configured, same red/blue as the
    setpoint values below) means Mode includes it but it isn't running right now. The background highlight
    (.active) means it's actually running right now (HvacStatus), independent of .configured — mirroring
    the physical thermostat's own screen changing to an orange/blue background while it's actually running
@@ -36,7 +36,7 @@
     width: 22px;
     height: 22px;
     border-radius: 4px;
-    color: grey;
+    color: gray;
 }
 
 /* bi-snow's default strokes are thin enough that its blue .configured color is hard to make out — the
@@ -110,14 +110,14 @@
 }
 
 .entity-environment-thermostat .sensor-data .setpoint .separator {
-    color: grey;
+    color: gray;
 }
 
 .entity-environment-thermostat .sensor-data .timestamp {
     flex: 5 1 auto;
     text-align: right;
     font-size: 11pt;
-    color: grey;
+    color: gray;
 }
 
 .entity-environment-thermostat .extremes {
@@ -146,7 +146,7 @@
 }
 
 .entity-environment-thermostat .extremes .timestamp {
-    color: grey;
+    color: gray;
     flex: 5 1 auto;
     text-align: right;
     font-size: 11pt;
