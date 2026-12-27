@@ -89,9 +89,9 @@ func (h *Handler) Init(container spi.IPMAASContainer, entityStore common.EntityS
 		reflect.TypeFor[thermometer.Thermostat](), h.thermostatRendererFactory)
 	// The page of an entity: its card, and what is known of it beyond the card. The charts come to it from the data sources.
 	container.RegisterEntityDetailRenderer(
-		reflect.TypeFor[thermometer.WirelessThermometer](), h.detailRendererFactory(h.wirelessThermometerRendererFactory))
+		reflect.TypeFor[thermometer.WirelessThermometer](), h.detailRendererFactory(h.wirelessThermometerRendererFactory, true))
 	container.RegisterEntityDetailRenderer(
-		reflect.TypeFor[thermometer.Thermostat](), h.detailRendererFactory(h.thermostatRendererFactory))
+		reflect.TypeFor[thermometer.Thermostat](), h.detailRendererFactory(h.thermostatRendererFactory, false))
 }
 
 func (h *Handler) handleHttpListRequest(w http.ResponseWriter, r *http.Request) {
@@ -202,7 +202,8 @@ func (h *Handler) thermostatRendererFactory() (spi.EntityRenderer, error) {
 
 // detailRendererFactory makes the factory of the detail renderer of an entity kind from the factory of its card renderer: the page
 // is the card, and below it what the page adds (see detailTemplate). The renderer is given a spi.EntityDetail.
-func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory) spi.EntityRendererFactory {
+// withSignal is whether the entity is a battery powered radio sensor, which has a chart of its battery and signal strength.
+func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory, withSignal bool) spi.EntityRendererFactory {
 	return func() (spi.EntityRenderer, error) {
 		card, err := cardFactory()
 
@@ -237,7 +238,8 @@ func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory) s
 
 			if err := page.Instance.Execute(w, detailPage{
 				EntityId: detail.EntityId, Name: detail.Name, ClimatePath: spi.EntityDataPath(detail.EntityId, "climate"),
-				ClimateSeries: climateSeries,
+				ClimateSeries: climateSeries, HasSignal: withSignal, SignalPath: spi.EntityDataPath(detail.EntityId, "signal"),
+				SignalSeries: signalSeries,
 			}); err != nil {
 				return fmt.Errorf("unable to execute detail template: %w", err)
 			}
@@ -266,7 +268,17 @@ type detailPage struct {
 	// ClimateSeries describes the chart's series for the chart script, as JSON: which columns of the climate source to draw, how,
 	// and on which axis.
 	ClimateSeries string
+
+	// HasSignal is whether the page has a chart of the battery level and signal strength, which are where SignalPath and SignalSeries
+	// say, as the climate's are.
+	HasSignal    bool
+	SignalPath   string
+	SignalSeries string
 }
+
+// signalSeries is the battery level, on the left axis, and the signal strength (RSSI), on the right, as the chart script reads them.
+const signalSeries = `[{"name":"battery","label":"Battery","color":"#1c7ed6","axis":"left"},` +
+	`{"name":"rssi","label":"Signal strength","color":"#e8590c","axis":"right"}]`
 
 // climateSeries is the temperature, on the left axis, and the humidity, on the right, as the chart script reads it (see its
 // header). The names are the climate data source's columns. A thermometer with no humidity has no such column, and the chart

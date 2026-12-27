@@ -1,4 +1,9 @@
 <div class="detail-history" data-entity="{{.EntityId | html}}">
+    <h3 class="chart-title">Temperature and humidity</h3>
     <div class="pmaas-chart" data-url="{{.ClimatePath | html}}" data-default-range="24h" data-series="{{.ClimateSeries | html}}"></div>
     <noscript><div class="detail-links"><a href="{{.ClimatePath | html}}">Last 24 hours (JSON)</a></div></noscript>
+    {{if .HasSignal}}
+    <h3 class="chart-title">Battery and signal strength</h3>
+    <div class="pmaas-chart" data-url="{{.SignalPath | html}}" data-default-range="24h" data-series="{{.SignalSeries | html}}"></div>
+    {{end}}
 </div>

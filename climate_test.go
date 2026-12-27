@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -311,9 +312,10 @@ func TestClimateDataSource_IsRegisteredForBothKindsOfEntity(t *testing.T) {
 
 	p.registerDataSources()
 
-	if len(container.registered) != 2 || container.registered[entities.WirelessThermometerType] != ClimateSource ||
-		container.registered[entities.ThermostatType] != ClimateSource {
-		t.Errorf("%v", container.registered)
+	if !reflect.DeepEqual(container.sources[entities.WirelessThermometerType], []string{ClimateSource, SignalSource}) ||
+		!reflect.DeepEqual(container.sources[entities.ThermostatType], []string{ClimateSource}) {
+		t.Errorf("a wireless thermometer has climate and signal, and a thermostat, which has no battery or radio, has climate: %v",
+			container.sources)
 	}
 }
 
@@ -408,5 +410,97 @@ func TestEntityCards_LinkToTheirPageOnlyWhenTheyHaveOne(t *testing.T) {
 
 	if remote.DetailPath() != "" || strings.Contains(remote.DetailPath(), "entity") {
 		t.Errorf("a mirrored copy has no page: %q", remote.DetailPath())
+	}
+}
+
+func TestQuerySeries_SignalAsksForTheBatteryAndRSSIFieldsAndNamesTheColumns(t *testing.T) {
+	repo := &rangeRepo{rangeFn: func(context.Context, tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Result: tracking.Series{
+			Times: []time.Time{day, day.Add(5 * time.Minute)},
+			Columns: []tracking.SeriesColumn{
+				{Name: "BatteryLevel", Values: []any{int64(87), int64(87)}},
+				{Name: "RSSI", Values: []any{int64(-62), nil}},
+			},
+		}}
+	}}
+
+	response, err := querySeries(context.Background(), repo, climateRequest(day, day.Add(time.Hour), 100), signalSpecs)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(repo.queries) != 1 || len(repo.queries[0].Fields) != 2 ||
+		repo.queries[0].Fields[0].Field != "BatteryLevel" || repo.queries[0].Fields[1].Field != "RSSI" {
+		t.Fatalf("the fields of the history: %+v", repo.queries)
+	}
+
+	if len(response.Columns) != 2 || response.Columns[0].Name != "battery" || response.Columns[0].Unit != "%" ||
+		response.Columns[1].Name != "rssi" || response.Columns[1].Unit != "dBm" {
+		t.Fatalf("unexpected columns %+v", response.Columns)
+	}
+
+	if *response.Columns[0].Values[1] != 87 || *response.Columns[1].Values[0] != -62 || response.Columns[1].Values[1] != nil {
+		t.Errorf("values and a gap: %+v", response.Columns)
+	}
+}
+
+func TestQuerySeries_AColumnThatNoRowHasAValueForIsLeftOut(t *testing.T) {
+	repo := &rangeRepo{rangeFn: func(context.Context, tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Result: tracking.Series{
+			Times: []time.Time{day},
+			Columns: []tracking.SeriesColumn{
+				{Name: "BatteryLevel", Values: []any{nil}},
+				{Name: "RSSI", Values: []any{int64(-70)}},
+			},
+		}}
+	}}
+
+	response, err := querySeries(context.Background(), repo, climateRequest(day, day.Add(time.Hour), 100), signalSpecs)
+
+	if err != nil || len(response.Columns) != 1 || response.Columns[0].Name != "rssi" {
+		t.Errorf("a sensor with no battery reading has no battery column: %v %+v", err, response.Columns)
+	}
+}
+
+func TestQuerySeries_SignalFallsBackToBucketsLikeClimate(t *testing.T) {
+	repo := &rangeRepo{}
+	repo.rangeFn = func(_ context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		if query.Bucket.IsZero() {
+			return tracking.ResultOrError[tracking.Series]{Result: tracking.Series{Truncated: true}}
+		}
+
+		return tracking.ResultOrError[tracking.Series]{Result: tracking.Series{
+			Times:   []time.Time{day},
+			Columns: []tracking.SeriesColumn{{Name: "BatteryLevel", Values: []any{86.5}}, {Name: "RSSI", Values: []any{-65.2}}},
+		}}
+	}
+
+	if _, err := querySeries(context.Background(), repo, climateRequest(day, day.Add(30*24*time.Hour), 100), signalSpecs); err != nil ||
+		len(repo.queries) != 2 || repo.queries[1].Fields[0].Aggregate != tracking.AggregateAvg || repo.queries[1].Bucket.IsZero() {
+		t.Errorf("%v %+v", err, repo.queries)
+	}
+}
+
+func TestSignalDataSource_QueriesTheRepoOfTheWirelessThermometer(t *testing.T) {
+	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
+	repo := &rangeRepo{rangeFn: func(context.Context, tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Result: tracking.Series{
+			Times: []time.Time{day}, Columns: []tracking.SeriesColumn{{Name: "BatteryLevel", Values: []any{int64(90)}}, {Name: "RSSI", Values: []any{int64(-55)}}},
+		}}
+	}}
+	id := hostedThermometer(t, p, "nest_1", repo)
+
+	select {
+	case result := <-p.signalDataSource(id, climateRequest(day, day.Add(time.Hour), 100)):
+		if result.Err != nil || len(result.Response.Columns) != 2 || result.Response.Columns[0].Name != "battery" {
+			t.Errorf("unexpected result %+v", result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no result")
+	}
+
+	if result := <-p.signalDataSource("environment_nobody", climateRequest(day, day.Add(time.Hour), 100)); !errors.Is(result.Err, spi.ErrDataNotFound) {
+		t.Errorf("an entity this plugin does not host: %v", result.Err)
 	}
 }

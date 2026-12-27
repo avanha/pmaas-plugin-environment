@@ -94,7 +94,7 @@ func mustRender(t *testing.T, renderer spi.EntityRenderer, w io.Writer, entity a
 
 func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *testing.T) {
 	h := newTestHandler()
-	renderer, err := h.detailRendererFactory(h.wirelessThermometerRendererFactory)()
+	renderer, err := h.detailRendererFactory(h.wirelessThermometerRendererFactory, true)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *test
 
 func TestDetailRenderer_ARendererFailureOrAWrongValueIsAnError(t *testing.T) {
 	h := newTestHandler()
-	renderer, err := h.detailRendererFactory(h.thermostatRendererFactory)()
+	renderer, err := h.detailRendererFactory(h.thermostatRendererFactory, false)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestDetailRenderer_ARendererFailureOrAWrongValueIsAnError(t *testing.T) {
 
 	failing := func() (spi.EntityRenderer, error) { return spi.EntityRenderer{}, errors.New("no card") }
 
-	if _, err := h.detailRendererFactory(failing)(); err == nil {
+	if _, err := h.detailRendererFactory(failing, false)(); err == nil {
 		t.Error("a card that cannot be made means no page")
 	}
 }
@@ -193,5 +193,55 @@ func TestThermostatCard_EcoModeIsTheFirstOfTheModeIcons(t *testing.T) {
 
 	if strings.Contains(out.String(), `eco"`) {
 		t.Errorf("no eco icon when the thermostat is not in eco mode:\n%s", out.String())
+	}
+}
+
+func TestDetailPage_OnlyAWirelessThermometerHasTheBatteryAndSignalChart(t *testing.T) {
+	h := newTestHandler()
+
+	wireless, err := h.detailRendererFactory(h.wirelessThermometerRendererFactory, true)()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state := &thermometer.WirelessThermometer{}
+	state.Name, state.PmaasEntityId, state.HasDetailPage = "Patio", slashedId, true
+
+	var page strings.Builder
+
+	mustRender(t, wireless, &page, spi.EntityDetail{EntityId: slashedId, Name: "Patio", Value: state})
+
+	if strings.Count(page.String(), `class="pmaas-chart"`) != 2 ||
+		!strings.Contains(page.String(), `data-url="/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source=signal"`) {
+		t.Fatalf("a wireless thermometer's page has the climate chart and the signal chart:\n%s", page.String())
+	}
+
+	attribute := page.String()[strings.LastIndex(page.String(), `data-series="`)+len(`data-series="`):]
+	attribute = html.UnescapeString(attribute[:strings.Index(attribute, `"`)])
+
+	var series []struct{ Name, Label, Color, Axis string }
+
+	if err := json.Unmarshal([]byte(attribute), &series); err != nil || len(series) != 2 ||
+		series[0].Name != "battery" || series[0].Axis != "left" || series[0].Color != "#1c7ed6" ||
+		series[1].Name != "rssi" || series[1].Axis != "right" || series[1].Color != "#e8590c" {
+		t.Errorf("the signal chart's series: %v %q", err, attribute)
+	}
+
+	thermostat, err := h.detailRendererFactory(h.thermostatRendererFactory, false)()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page.Reset()
+	mustRender(t, thermostat, &page, spi.EntityDetail{EntityId: slashedId, Name: "Hall", Value: &thermometer.Thermostat{}})
+
+	if strings.Count(page.String(), `class="pmaas-chart"`) != 1 || strings.Contains(page.String(), "source=signal") {
+		t.Errorf("a thermostat has no battery or radio, so only the climate chart:\n%s", page.String())
+	}
+
+	if strings.Count(page.String(), "<div") != strings.Count(page.String(), "</div>") {
+		t.Errorf("the markup does not balance:\n%s", page.String())
 	}
 }

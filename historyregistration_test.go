@@ -246,7 +246,9 @@ func TestRegistration_ATrackedWirelessThermometerHonorsThePushHintToo(t *testing
 type sourceRecorder struct {
 	spi.IPMAASContainer
 
+	// registered is the name of the first source registered for a type; sources has every one, by type.
 	registered map[reflect.Type]string
+	sources    map[reflect.Type][]string
 }
 
 func (c *sourceRecorder) RegisterEntityDataSource(entityType reflect.Type, name string, _ spi.EntityDataSourceFunc) {
@@ -254,5 +256,13 @@ func (c *sourceRecorder) RegisterEntityDataSource(entityType reflect.Type, name 
 		c.registered = map[reflect.Type]string{}
 	}
 
-	c.registered[entityType] = name
+	if c.sources == nil {
+		c.sources = map[reflect.Type][]string{}
+	}
+
+	if _, ok := c.registered[entityType]; !ok {
+		c.registered[entityType] = name
+	}
+
+	c.sources[entityType] = append(c.sources[entityType], name)
 }

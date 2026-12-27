@@ -16,6 +16,30 @@ import (
 // ClimateSource is the name of the data source of the temperature and humidity of a thermometer or thermostat.
 const ClimateSource = "climate"
 
+// SignalSource is the name of the data source of the battery level and signal strength (RSSI) of a wireless thermometer.
+const SignalSource = "signal"
+
+// seriesSpec describes a column of a data source's response: the field of the entity's history it reads, the column's name and unit,
+// and whether the column is left out when no row has a value (a sensor that has no humidity, or no battery, stores none).
+type seriesSpec struct {
+	field    string
+	name     string
+	unit     string
+	optional bool
+}
+
+var (
+	climateSpecs = []seriesSpec{
+		{field: "Temperature", name: "temperature", unit: "C"},
+		{field: "Humidity", name: "humidity", unit: "%", optional: true},
+	}
+	// Battery is stored when it changes, so a bucket or row without one carries the last (see the history repo).
+	signalSpecs = []seriesSpec{
+		{field: "BatteryLevel", name: "battery", unit: "%", optional: true},
+		{field: "RSSI", name: "rssi", unit: "dBm", optional: true},
+	}
+)
+
 // bucketSteps are the bucket widths a graph is grouped by, smallest first. A day is the largest: a range that needs more is still
 // grouped by the day.
 var bucketSteps = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour}
@@ -30,11 +54,23 @@ func (p *plugin) registerDataSources() {
 	for _, entityType := range []reflect.Type{entities.WirelessThermometerType, entities.ThermostatType} {
 		p.state.container.RegisterEntityDataSource(entityType, ClimateSource, p.climateDataSource)
 	}
+
+	// A thermostat is not battery powered and has no radio signal to measure.
+	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, SignalSource, p.signalDataSource)
 }
 
 // climateDataSource starts the query for the temperature and humidity of an entity. It runs on the plugin goroutine, where it finds
 // the entity and its repo, and hands the query to a goroutine of its own, which the plugin waits for when it stops (see StartDataQuery).
 func (p *plugin) climateDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	return p.startSeriesQuery(entityId, request, climateSpecs)
+}
+
+// signalDataSource starts the query for the battery level and signal strength of an entity, as climateDataSource does for its climate.
+func (p *plugin) signalDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	return p.startSeriesQuery(entityId, request, signalSpecs)
+}
+
+func (p *plugin) startSeriesQuery(entityId string, request spi.DataRequest, specs []seriesSpec) <-chan spi.DataResult {
 	holder, found := p.findHistoryHolder(entityId)
 
 	// A query started after Stop began could not be waited for.
@@ -52,7 +88,7 @@ func (p *plugin) climateDataSource(entityId string, request spi.DataRequest) <-c
 		defer cancel()
 		defer stop()
 
-		return queryClimate(ctx, repo, request)
+		return querySeries(ctx, repo, request, specs)
 	})
 }
 
@@ -84,18 +120,24 @@ func failedDataResult(err error) <-chan spi.DataResult {
 // with no rows is empty, and nothing is interpolated (see 3.11 of the entity history spec). An entity with no repo, or no history in
 // the range, has an empty response, and a humidity column only if some reading had humidity.
 func queryClimate(ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest) (spi.DataResponse, error) {
+	return querySeries(ctx, repo, request, climateSpecs)
+}
+
+// querySeries is queryClimate for any list of columns: the same raw query, and the same fall back to buckets.
+func querySeries(
+	ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, specs []seriesSpec) (spi.DataResponse, error) {
 	if repo == nil {
 		return spi.DataResponse{}, nil
 	}
 
-	series, err := rangeOf(ctx, repo, request, tracking.Bucket{}, 0)
+	series, err := rangeOf(ctx, repo, request, specs, tracking.Bucket{}, 0)
 
 	// A raw result that fills the limit is taken as cut off, whatever the repo says: a repo that cannot tell would otherwise show the
 	// first rows of a long range as if they were all of it. Rows that happen to fill the limit exactly are bucketed, which costs one
 	// more query and shows the same data.
 	if err == nil && (series.Truncated || len(series.Times) >= request.MaxPoints) {
 		bucket := bucketFor(request)
-		series, err = rangeOf(ctx, repo, request, bucket, tracking.AggregateAvg)
+		series, err = rangeOf(ctx, repo, request, specs, bucket, tracking.AggregateAvg)
 	}
 
 	if errors.Is(err, tracking.ErrNoData) {
@@ -110,18 +152,19 @@ func queryClimate(ctx context.Context, repo tracking.TrackableHistoryRepo, reque
 		return spi.DataResponse{}, err
 	}
 
-	return climateResponse(series), nil
+	return seriesResponse(series, specs), nil
 }
 
 func rangeOf(
-	ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, bucket tracking.Bucket,
+	ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, specs []seriesSpec, bucket tracking.Bucket,
 	aggregate tracking.Aggregate) (tracking.Series, error) {
-	query := tracking.RangeQuery{
-		From:   request.From,
-		To:     request.To,
-		Fields: []tracking.SeriesField{{Field: "Temperature", Aggregate: aggregate}, {Field: "Humidity", Aggregate: aggregate}},
-		Bucket: bucket,
+	fields := make([]tracking.SeriesField, len(specs))
+
+	for i, spec := range specs {
+		fields[i] = tracking.SeriesField{Field: spec.field, Aggregate: aggregate}
 	}
+
+	query := tracking.RangeQuery{From: request.From, To: request.To, Fields: fields, Bucket: bucket}
 
 	if bucket.IsZero() {
 		query.Limit = request.MaxPoints
@@ -154,6 +197,10 @@ func bucketFor(request spi.DataRequest) tracking.Bucket {
 }
 
 func climateResponse(series tracking.Series) spi.DataResponse {
+	return seriesResponse(series, climateSpecs)
+}
+
+func seriesResponse(series tracking.Series, specs []seriesSpec) spi.DataResponse {
 	times := make([]float64, len(series.Times))
 
 	for i, t := range series.Times {
@@ -162,7 +209,7 @@ func climateResponse(series tracking.Series) spi.DataResponse {
 
 	response := spi.DataResponse{Times: times}
 
-	for i, name := range []struct{ field, label, unit string }{{"Temperature", "temperature", "C"}, {"Humidity", "humidity", "%"}} {
+	for i, spec := range specs {
 		if i >= len(series.Columns) {
 			break
 		}
@@ -170,11 +217,11 @@ func climateResponse(series tracking.Series) spi.DataResponse {
 		values, hasValue := numbers(series.Columns[i].Values)
 
 		// A thermometer with no humidity sensor stores none, which would be a column of gaps.
-		if !hasValue && name.field == "Humidity" {
+		if !hasValue && spec.optional {
 			continue
 		}
 
-		response.Columns = append(response.Columns, spi.DataColumn{Name: name.label, Unit: name.unit, Values: spi.Values(values)})
+		response.Columns = append(response.Columns, spi.DataColumn{Name: spec.name, Unit: spec.unit, Values: spi.Values(values)})
 	}
 
 	return response
