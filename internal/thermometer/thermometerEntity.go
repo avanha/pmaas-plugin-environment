@@ -30,6 +30,10 @@ type Thermometer struct {
 	// reading arrives on a different day.
 	extremesDate   time.Time
 	trackingConfig tracking.Config
+	// history is the entity's restore from history, nil for an entity that does not expect any.
+	history *entityHistory
+	// restoredReading is true while the reading is the one restored from history, which has been stored already.
+	restoredReading bool
 }
 
 const (
@@ -87,6 +91,7 @@ func (t *Thermometer) applySensorData(incoming spienvironment.SensorData, now ti
 	temperatureUpdated = firstReading || t.SensorData.Temperature != incoming.Temperature
 	humidityUpdated = incoming.HasHumidity && (firstReading || t.SensorData.Humidity != incoming.Humidity)
 
+	t.restoredReading = false
 	t.SensorData.HasData = true
 	t.SensorData.Temperature = incoming.Temperature
 	t.SensorData.Humidity = incoming.Humidity
@@ -123,7 +128,7 @@ func (t *Thermometer) TrackingConfig() tracking.Config {
 
 func (t *Thermometer) Data() tracking.DataSample {
 	return tracking.DataSample{
-		LastUpdateTime: t.SensorData.LastUpdateTime,
+		LastUpdateTime: t.reportedUpdateTime(),
 		Data: data.ThermometerData{
 			Temperature:    t.SensorData.Temperature,
 			HasHumidity:    t.SensorData.HasHumidity,

@@ -1,8 +1,10 @@
 package thermometer
 
 import (
+	"context"
 	"fmt"
 	"github.com/avanha/pmaas-spi/logging"
+	"log/slog"
 	"reflect"
 	"time"
 
@@ -63,6 +65,8 @@ func (wt *WirelessThermometer) GetStub(container spi.IPMAASContainer) entities.W
 // fail fast rather than reaching a deregistered entity. Call after DeregisterEntity, on the plugin
 // goroutine, like GetStub.
 func (wt *WirelessThermometer) CloseStubIfPresent() {
+	wt.history.close()
+
 	if wt.stub != nil {
 		wt.stub.close()
 		wt.stub = nil
@@ -75,7 +79,7 @@ func (wt *WirelessThermometer) TrackingConfig() tracking.Config {
 
 func (wt *WirelessThermometer) Data() tracking.DataSample {
 	return tracking.DataSample{
-		LastUpdateTime: wt.SensorData.LastUpdateTime,
+		LastUpdateTime: wt.reportedUpdateTime(),
 		Data: data.WirelessThermometerData{
 			Temperature:    wt.SensorData.Temperature,
 			HasHumidity:    wt.SensorData.HasHumidity,
@@ -94,6 +98,7 @@ func (wt *WirelessThermometer) GetSortKey() string {
 func (wt *WirelessThermometer) GetState() any {
 	snapshot := *wt
 	snapshot.stub = nil
+	snapshot.history = nil
 
 	return snapshot
 }
@@ -108,6 +113,18 @@ func (wt *WirelessThermometer) PortableState() (string, string, any) {
 }
 
 func (wt *WirelessThermometer) ProcessNewState(newState any, publishEventFunc func(pmassEntityId string, event any)) error {
+	now := time.Now()
+
+	if wt.history.hold(newState, now, publishEventFunc) {
+		return nil
+	}
+
+	return wt.processNewState(newState, now, publishEventFunc)
+}
+
+// processNewState handles an update of the state that was received at now.
+func (wt *WirelessThermometer) processNewState(
+	newState any, now time.Time, publishEventFunc func(pmassEntityId string, event any)) error {
 	newWirelessThermometerState, ok := newState.(spienvironment.WirelessThermometer)
 
 	if !ok {
@@ -134,7 +151,6 @@ func (wt *WirelessThermometer) ProcessNewState(newState any, publishEventFunc fu
 	currentName := wt.Name
 	currentTemperature := wt.SensorData.Temperature
 	currentHumidity := wt.SensorData.Humidity
-	now := time.Now()
 
 	if currentName != newWirelessThermometerState.Name {
 		wt.Name = newWirelessThermometerState.Name
@@ -193,4 +209,51 @@ func (wt *WirelessThermometer) ProcessNewState(newState any, publishEventFunc fu
 	}
 
 	return nil
+}
+
+// ExpectHistory is called when the entity is registered, if the server has a history provider and the entity is
+// tracked. Updates are then held until its state has been restored from history, up to LoadWaitTimeout.
+func (wt *WirelessThermometer) ExpectHistory(log *slog.Logger, enqueue func(func()) error) {
+	wt.expectHistory(log, enqueue, historyHooks{read: wt.readHistory, process: wt.processNewState})
+}
+
+// readHistory reads the day's samples, off the plugin goroutine, and returns the function that applies them.
+func (wt *WirelessThermometer) readHistory(
+	ctx context.Context, repo tracking.TrackableHistoryRepo, now time.Time) (func(), error) {
+	samples, err := readDay(ctx, repo, now)
+
+	if err != nil {
+		return nil, err
+	}
+
+	readings := make([]sensorSample, 0, len(samples))
+	var last data.WirelessThermometerData
+	var lastTime time.Time
+
+	for _, sample := range samples {
+		stored, ok := sample.Data.(data.WirelessThermometerData)
+
+		if !ok {
+			return nil, fmt.Errorf("unexpected sample type %T", sample.Data)
+		}
+
+		readings = append(readings, sensorSample{at: sample.LastUpdateTime, reading: spienvironment.SensorData{
+			HasData: true, Temperature: stored.Temperature, HasHumidity: stored.HasHumidity,
+			Humidity: stored.Humidity,
+		}})
+		last, lastTime = stored, sample.LastUpdateTime
+	}
+
+	return func() {
+		wt.replaySensorData(readings, now.Location())
+
+		// A level or signal of 0 is stored as unknown, so only a stored value is restored.
+		if last.BatteryLevel != 0 && wt.BatteryData.IsEmpty() {
+			wt.BatteryData = spienvironment.BatteryData{Level: int(last.BatteryLevel), LastUpdateTime: lastTime}
+		}
+
+		if last.RSSI != 0 && wt.RSSIData.IsEmpty() {
+			wt.RSSIData = spienvironment.RSSIData{RSSI: int(last.RSSI), LastUpdateTime: lastTime}
+		}
+	}, nil
 }

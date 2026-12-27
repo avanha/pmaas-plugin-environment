@@ -29,6 +29,12 @@ func (s *wirelessThermometerStub) Data() tracking.DataSample {
 		func(target entities.WirelessThermometer) tracking.DataSample { return target.Data() })
 }
 
+func (s *wirelessThermometerStub) SetHistoryRepo(historyRepo tracking.TrackableHistoryRepo) error {
+	return common.ThreadSafeEntityWrapperExecValueFunc(
+		s.entityWrapperReference.Load(),
+		func(target entities.WirelessThermometer) error { return target.SetHistoryRepo(historyRepo) })
+}
+
 func (s *wirelessThermometerStub) GetSortKey() string {
 	return common.ThreadSafeEntityWrapperExecValueFunc(
 		s.entityWrapperReference.Load(),

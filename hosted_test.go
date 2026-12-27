@@ -3,6 +3,7 @@ package environment
 import (
 	"log/slog"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/avanha/pmaas-plugin-environment/entities"
@@ -21,10 +22,39 @@ func (s *sourceRef) RegisteredId() (string, bool) { return s.id, s.ok }
 type viewContainer struct {
 	spi.IPMAASContainer
 	views map[string]spi.EntityViewFunc
+	// historyDeclared is what HistoryProviderDeclared answers, registerErr what RegisterEntity fails with, and queued
+	// what has been enqueued on the plugin goroutine, which a test runs itself.
+	historyDeclared bool
+	registerErr     error
+	queuedMutex     sync.Mutex
+	queued          []func()
 }
 
 func (c *viewContainer) RegisterEntity(unique string, _ reflect.Type, _ string, _ spi.EntityStubFactoryFunc) (string, error) {
+	if c.registerErr != nil {
+		return "", c.registerErr
+	}
+
 	return "environment_" + unique, nil
+}
+
+func (c *viewContainer) HistoryProviderDeclared() bool { return c.historyDeclared }
+
+func (c *viewContainer) BroadcastEvent(string, any) error { return nil }
+
+func (c *viewContainer) EnqueueOnPluginGoRoutine(f func()) error {
+	c.queuedMutex.Lock()
+	defer c.queuedMutex.Unlock()
+	c.queued = append(c.queued, f)
+
+	return nil
+}
+
+func (c *viewContainer) queuedCount() int {
+	c.queuedMutex.Lock()
+	defer c.queuedMutex.Unlock()
+
+	return len(c.queued)
 }
 
 func (c *viewContainer) RegisterEntityView(id string, view spi.EntityViewFunc) error {

@@ -29,6 +29,12 @@ func (s *thermostatStub) Data() tracking.DataSample {
 		func(target entities.Thermostat) tracking.DataSample { return target.Data() })
 }
 
+func (s *thermostatStub) SetHistoryRepo(historyRepo tracking.TrackableHistoryRepo) error {
+	return common.ThreadSafeEntityWrapperExecValueFunc(
+		s.entityWrapperReference.Load(),
+		func(target entities.Thermostat) error { return target.SetHistoryRepo(historyRepo) })
+}
+
 func (s *thermostatStub) GetSortKey() string {
 	return common.ThreadSafeEntityWrapperExecValueFunc(
 		s.entityWrapperReference.Load(),

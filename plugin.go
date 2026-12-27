@@ -442,11 +442,18 @@ func (p *plugin) applyState(tracked common.IStateTracker, newState any) error {
 	})
 }
 
+// expectsHistory reports whether an entity with the tracking config will be given a history repo, so that it should wait
+// for one: the server has a history provider, and the entity is tracked, since the provider ignores one that is not.
+func (p *plugin) expectsHistory(trackingConfig tracking.Config) bool {
+	return trackingConfig.TrackingMode != 0 && p.state.container.HistoryProviderDeclared()
+}
+
 // buildTrackingConfig builds the tracking.Config shared by every re-hosted entity kind: unnamed
 // devices aren't tracked at all, everything else polls its own stub every 5 minutes under a name
 // prefixed by the entity kind.
 func buildTrackingConfig(
 	kindPrefix string, name string, dataType reflect.Type, insertArgFn tracking.InsertArgFactoryFunc,
+	restoreFn tracking.RestoreFunc,
 ) tracking.Config {
 	if name == "" {
 		// Do not track unnamed devices
@@ -460,6 +467,7 @@ func buildTrackingConfig(
 		Schema: tracking.Schema{
 			DataStructType:     dataType,
 			InsertArgFactoryFn: insertArgFn,
+			RestoreFn:          restoreFn,
 		},
 	}
 }
@@ -467,10 +475,16 @@ func buildTrackingConfig(
 // registerWirelessThermometer returns nil if the entity couldn't be registered with the container.
 func (p *plugin) registerWirelessThermometer(id string, name string) common.IStateTracker {
 	trackingConfig := buildTrackingConfig(
-		"WirelessThermometer", name, data.WirelessThermometerDataType, data.WirelessThermometerDataToInsertArgs)
+		"WirelessThermometer", name, data.WirelessThermometerDataType, data.WirelessThermometerDataToInsertArgs,
+		data.WirelessThermometerDataRestore)
 
 	instance := thermometer.CreateWirelessThermometer(
 		p.state.nextEntityId(), id, name, entities.WirelessThermometerType, trackingConfig)
+	expectHistory := p.expectsHistory(trackingConfig)
+
+	if expectHistory {
+		instance.ExpectHistory(logging.For(p.state.container, "history"), p.state.container.EnqueueOnPluginGoRoutine)
+	}
 
 	// This lambda captures both the plugin instance and the thermometer instance
 	// and passes it to the entity manager.  However, since entities are deregistered on plugin
@@ -488,6 +502,8 @@ func (p *plugin) registerWirelessThermometer(id string, name string) common.ISta
 		// Don't track an entity the container doesn't know about: it would have no PmaasEntityId,
 		// so any event published for it would carry an empty id.
 		p.log.Error("device could not be registered", "id", instance.Id, "error", err)
+		// Nothing will hand it a history repo, so it must not wait for one.
+		instance.StopExpectingHistory()
 		return nil
 	}
 
@@ -503,10 +519,15 @@ func (p *plugin) registerWirelessThermometer(id string, name string) common.ISta
 // registerThermostat returns nil if the entity couldn't be registered with the container.
 func (p *plugin) registerThermostat(id string, name string) common.IStateTracker {
 	trackingConfig := buildTrackingConfig(
-		"Thermostat", name, data.ThermostatDataType, data.ThermostatDataToInsertArgs)
+		"Thermostat", name, data.ThermostatDataType, data.ThermostatDataToInsertArgs, data.ThermostatDataRestore)
 
 	instance := thermometer.CreateThermostat(
 		p.state.nextEntityId(), id, name, entities.ThermostatType, trackingConfig)
+	expectHistory := p.expectsHistory(trackingConfig)
+
+	if expectHistory {
+		instance.ExpectHistory(logging.For(p.state.container, "history"), p.state.container.EnqueueOnPluginGoRoutine)
+	}
 
 	var stubFactoryFn spi.EntityStubFactoryFunc = func() (any, error) {
 		return instance.GetStub(p.state.container), nil
@@ -520,6 +541,7 @@ func (p *plugin) registerThermostat(id string, name string) common.IStateTracker
 	if err != nil {
 		// See registerWirelessThermometer.
 		p.log.Error("device could not be registered", "id", instance.Id, "error", err)
+		instance.StopExpectingHistory()
 		return nil
 	}
 

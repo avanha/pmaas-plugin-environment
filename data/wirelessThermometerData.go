@@ -16,6 +16,15 @@ type WirelessThermometerData struct {
 
 var WirelessThermometerDataType = reflect.TypeOf((*WirelessThermometerData)(nil)).Elem()
 
+// WirelessThermometerDataRestore completes a sample read back from history, see ThermometerDataRestore.
+func WirelessThermometerDataRestore(genericDataPointer *any, row map[string]any) error {
+	restored := (*genericDataPointer).(WirelessThermometerData)
+	restored.HasHumidity = row["Humidity"] != nil
+	*genericDataPointer = restored
+
+	return nil
+}
+
 func WirelessThermometerDataToInsertArgs(anyData *any) ([]any, error) {
 	sd := (*anyData).(WirelessThermometerData)
 	var humidity any = nil
