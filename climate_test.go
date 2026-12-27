@@ -111,6 +111,44 @@ func TestQueryClimate_GroupsIntoBucketsWhenThereAreMoreRowsThanTheRequesterCanUs
 	}
 }
 
+func TestQueryClimate_ARawResultThatFillsTheLimitIsBucketedEvenIfTheRepoDidNotSayItWasCutOff(t *testing.T) {
+	var rows []time.Time
+
+	for i := 0; i < 4; i++ {
+		rows = append(rows, day.Add(time.Duration(i)*5*time.Minute))
+	}
+
+	repo := &rangeRepo{}
+	repo.rangeFn = func(_ context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		if query.Bucket.IsZero() {
+			// Four rows for a limit of four, and no truncation flag: the first four rows of a month.
+			return tracking.ResultOrError[tracking.Series]{Result: seriesOf(rows, []any{1.0, 2.0, 3.0, 4.0}, []any{1.0, 2.0, 3.0, 4.0}, false)}
+		}
+
+		return tracking.ResultOrError[tracking.Series]{Result: seriesOf(
+			[]time.Time{day, day.Add(6 * time.Hour)}, []any{20.0, 21.0}, []any{50.0, 51.0}, false)}
+	}
+
+	response, err := queryClimate(context.Background(), repo, climateRequest(day, day.Add(30*24*time.Hour), 4))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(repo.queries) != 2 || repo.queries[1].Bucket.IsZero() || len(response.Times) != 2 {
+		t.Errorf("a full raw result is followed by a bucketed query: %d queries, %d times", len(repo.queries), len(response.Times))
+	}
+
+	// One row fewer than the limit is the whole range.
+	repo = &rangeRepo{rangeFn: func(context.Context, tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Result: seriesOf(rows[:3], []any{1.0, 2.0, 3.0}, []any{1.0, 2.0, 3.0}, false)}
+	}}
+
+	if _, err := queryClimate(context.Background(), repo, climateRequest(day, day.Add(time.Hour), 4)); err != nil || len(repo.queries) != 1 {
+		t.Errorf("below the limit stays raw: %v, %d queries", err, len(repo.queries))
+	}
+}
+
 func TestBucketFor_PicksTheSmallestStepThatFitsAndADayIsACalendarDayInANamedZone(t *testing.T) {
 	cases := []struct {
 		name     string

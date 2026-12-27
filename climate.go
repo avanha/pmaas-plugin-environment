@@ -90,7 +90,10 @@ func queryClimate(ctx context.Context, repo tracking.TrackableHistoryRepo, reque
 
 	series, err := rangeOf(ctx, repo, request, tracking.Bucket{}, 0)
 
-	if err == nil && series.Truncated {
+	// A raw result that fills the limit is taken as cut off, whatever the repo says: a repo that cannot tell would otherwise show the
+	// first rows of a long range as if they were all of it. Rows that happen to fill the limit exactly are bucketed, which costs one
+	// more query and shows the same data.
+	if err == nil && (series.Truncated || len(series.Times) >= request.MaxPoints) {
 		bucket := bucketFor(request)
 		series, err = rangeOf(ctx, repo, request, bucket, tracking.AggregateAvg)
 	}
