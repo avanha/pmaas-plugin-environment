@@ -2,6 +2,9 @@
     <div class="title-row">
         <div class="name">{{if .DetailPath}}<a class="detail-link" href="{{.DetailPath | html}}">{{.Name | html}}</a>{{else}}{{.Name | html}}{{end}}</div>
         <div class="mode-icons">
+            {{if eq .EcoMode "MANUAL_ECO"}}
+                <i class="bi bi-recycle eco" title="Eco mode"></i>
+            {{end}}
             {{if IsOffline .Connectivity}}
                 <i class="bi bi-wifi-off connectivity-icon offline"
                    title="Offline since {{FormatConnectivityTime .OfflineSince}}&#10;Last online: {{FormatConnectivityTime .OnlineSince}}"></i>
@@ -13,9 +16,6 @@
                title="Heat"></i>
             <i class="bi bi-snow cool-icon{{if or (eq .Mode "COOL") (eq .Mode "HEATCOOL")}} configured{{end}}{{if eq .HvacStatus "COOLING"}} active{{end}}"
                title="Cool"></i>
-            {{if eq .EcoMode "MANUAL_ECO"}}
-                <i class="bi bi-recycle eco" title="Eco mode"></i>
-            {{end}}
         </div>
     </div>
     {{if .SensorData.IsEmpty}}

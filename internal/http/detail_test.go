@@ -13,6 +13,7 @@ import (
 
 	"github.com/avanha/pmaas-plugin-environment/internal/thermometer"
 	"github.com/avanha/pmaas-spi"
+	environmental "github.com/avanha/pmaas-spi/environment"
 )
 
 // engineContainer parses a template from the plugin's content, as the template engine plugin does.
@@ -162,5 +163,35 @@ func TestDetailRenderer_ARendererFailureOrAWrongValueIsAnError(t *testing.T) {
 
 	if _, err := h.detailRendererFactory(failing)(); err == nil {
 		t.Error("a card that cannot be made means no page")
+	}
+}
+
+func TestThermostatCard_EcoModeIsTheFirstOfTheModeIcons(t *testing.T) {
+	renderer, err := newTestHandler().thermostatRendererFactory()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state := &thermometer.Thermostat{}
+	state.Name, state.PmaasEntityId, state.EcoMode, state.Connectivity = "Hall", slashedId, "MANUAL_ECO", environmental.ConnectivityOnline
+
+	var out strings.Builder
+
+	mustRender(t, renderer, &out, state)
+
+	eco, online, heat := strings.Index(out.String(), `eco"`), strings.Index(out.String(), "connectivity-icon online"), strings.Index(out.String(), "heat-icon")
+
+	if eco < 0 || online < 0 || heat < 0 || !(eco < online && online < heat) {
+		t.Errorf("expected eco, then online, then heat; got positions %d, %d, %d:\n%s", eco, online, heat, out.String())
+	}
+
+	// Without eco mode there is no eco icon, and the others are where they were.
+	state.EcoMode = ""
+	out.Reset()
+	mustRender(t, renderer, &out, state)
+
+	if strings.Contains(out.String(), `eco"`) {
+		t.Errorf("no eco icon when the thermostat is not in eco mode:\n%s", out.String())
 	}
 }
