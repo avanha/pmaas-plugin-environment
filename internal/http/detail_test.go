@@ -112,6 +112,7 @@ func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *test
 		`entity-environment-wireless-thermometer`,
 		`data-entity="` + slashedId + `"`,
 		`class="pmaas-chart"`,
+		`class="pmaas-chart-controls"`,
 		`data-url="/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source=climate"`,
 		`data-default-range="24h"`,
 	} {
@@ -211,6 +212,10 @@ func TestDetailPage_OnlyAWirelessThermometerHasTheBatteryAndSignalChart(t *testi
 	var page strings.Builder
 
 	mustRender(t, wireless, &page, spi.EntityDetail{EntityId: slashedId, Name: "Patio", Value: state})
+
+	if strings.Count(page.String(), `class="pmaas-chart-controls"`) != 1 {
+		t.Errorf("the charts of a page share one set of controls:\n%s", page.String())
+	}
 
 	if strings.Count(page.String(), `class="pmaas-chart"`) != 2 ||
 		!strings.Contains(page.String(), `data-url="/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source=signal"`) {
