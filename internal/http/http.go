@@ -237,6 +237,7 @@ func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory) s
 
 			if err := page.Instance.Execute(w, detailPage{
 				EntityId: detail.EntityId, Name: detail.Name, ClimatePath: spi.EntityDataPath(detail.EntityId, "climate"),
+				ClimateSeries: climateSeries,
 			}); err != nil {
 				return fmt.Errorf("unable to execute detail template: %w", err)
 			}
@@ -261,7 +262,17 @@ type detailPage struct {
 
 	// ClimatePath is where the page's temperature and humidity chart gets its data.
 	ClimatePath string
+
+	// ClimateSeries describes the chart's series for the chart script, as JSON: which columns of the climate source to draw, how,
+	// and on which axis.
+	ClimateSeries string
 }
+
+// climateSeries is the temperature, on the left axis, and the humidity, on the right, as the chart script reads it (see its
+// header). The names are the climate data source's columns. A thermometer with no humidity has no such column, and the chart
+// leaves the series out.
+const climateSeries = `[{"name":"temperature","label":"Temperature","color":"#d9480f","axis":"left"},` +
+	`{"name":"humidity","label":"Humidity","color":"#1c7ed6","axis":"right"}]`
 
 func isOffline(connectivity environmental.Connectivity) bool {
 	return connectivity == environmental.ConnectivityOffline

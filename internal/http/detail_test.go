@@ -1,7 +1,9 @@
 package http
 
 import (
+	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -108,11 +110,24 @@ func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *test
 		`class="environment-detail"`,
 		`entity-environment-wireless-thermometer`,
 		`data-entity="` + slashedId + `"`,
-		`href="/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source=climate"`,
+		`class="pmaas-chart"`,
+		`data-url="/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source=climate"`,
+		`data-default-range="24h"`,
 	} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("the page does not have %q:\n%s", want, page.String())
 		}
+	}
+
+	// The series are JSON in an attribute, so they have to survive the escaping, and describe the climate source's two columns.
+	attribute := page.String()[strings.Index(page.String(), `data-series="`)+len(`data-series="`):]
+	attribute = html.UnescapeString(attribute[:strings.Index(attribute, `"`)])
+
+	var series []struct{ Name, Label, Color, Axis string }
+
+	if err := json.Unmarshal([]byte(attribute), &series); err != nil || len(series) != 2 ||
+		series[0].Name != "temperature" || series[0].Axis != "left" || series[1].Name != "humidity" || series[1].Axis != "right" {
+		t.Errorf("the chart's series: %v %q", err, attribute)
 	}
 
 	if strings.Count(page.String(), "<div") != strings.Count(page.String(), "</div>") {

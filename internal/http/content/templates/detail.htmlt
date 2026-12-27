@@ -1,3 +1,4 @@
 <div class="detail-history" data-entity="{{.EntityId | html}}">
-    <div class="detail-links"><a href="{{.ClimatePath | html}}">Last 24 hours (JSON)</a></div>
+    <div class="pmaas-chart" data-url="{{.ClimatePath | html}}" data-default-range="24h" data-series="{{.ClimateSeries | html}}"></div>
+    <noscript><div class="detail-links"><a href="{{.ClimatePath | html}}">Last 24 hours (JSON)</a></div></noscript>
 </div>
