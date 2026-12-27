@@ -66,6 +66,7 @@ func (wt *WirelessThermometer) GetStub(container spi.IPMAASContainer) entities.W
 // goroutine, like GetStub.
 func (wt *WirelessThermometer) CloseStubIfPresent() {
 	wt.history.close()
+	wt.changeSignal = nil
 
 	if wt.stub != nil {
 		wt.stub.close()
@@ -99,6 +100,7 @@ func (wt *WirelessThermometer) GetState() any {
 	snapshot := *wt
 	snapshot.stub = nil
 	snapshot.history = nil
+	snapshot.changeSignal = nil
 
 	return snapshot
 }
@@ -207,6 +209,8 @@ func (wt *WirelessThermometer) processNewState(
 		}
 		publishEventFunc(wt.PmaasEntityId, event)
 	}
+
+	wt.signalChange()
 
 	return nil
 }

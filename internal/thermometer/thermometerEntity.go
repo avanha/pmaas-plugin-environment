@@ -32,6 +32,9 @@ type Thermometer struct {
 	trackingConfig tracking.Config
 	// history is the entity's restore from history, nil for an entity that does not expect any.
 	history *entityHistory
+	// changeSignal is how the entity tells the history provider that its tracked data changed, when it is tracked by push.
+	// It is set and used on the plugin goroutine, and nil until the provider hands one over.
+	changeSignal tracking.ChangeSignal
 	// restoredReading is true while the reading is the one restored from history, which has been stored already.
 	restoredReading bool
 }

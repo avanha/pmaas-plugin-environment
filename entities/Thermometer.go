@@ -7,5 +7,6 @@ import (
 
 type Thermometer interface {
 	tracking.HistoryAwareTrackable
+	tracking.PushTrackable
 	common.ISortable
 }

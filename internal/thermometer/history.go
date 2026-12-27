@@ -250,3 +250,19 @@ func readDay(ctx context.Context, repo tracking.TrackableHistoryRepo, now time.T
 
 	return result.Result, nil
 }
+
+// SetChangeSignal is called on the plugin goroutine when the history provider takes on an entity that is tracked by push,
+// and may be called with nil when it lets it go.
+func (t *Thermometer) SetChangeSignal(changeSignal tracking.ChangeSignal) error {
+	t.changeSignal = changeSignal
+
+	return nil
+}
+
+// signalChange tells the history provider that the data tracked for the entity changed, so that it is sampled. It is
+// called after an update has been applied, so never while updates are held for a restore, and it never blocks.
+func (t *Thermometer) signalChange() {
+	if t.changeSignal != nil {
+		t.changeSignal.Signal()
+	}
+}

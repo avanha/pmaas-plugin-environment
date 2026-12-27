@@ -630,3 +630,90 @@ func TestThermostatRestore_HeldUpdatesAreCountedWhenAppliedAndTheCountIsNotResto
 		}
 	})
 }
+
+// countingSignal counts the signals an entity sends.
+type countingSignal struct {
+	mutex sync.Mutex
+	count int
+}
+
+func (c *countingSignal) Signal() {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	c.count++
+}
+
+func (c *countingSignal) value() int {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	return c.count
+}
+
+func TestChangeSignal_AnEntitySignalsAfterApplyingAnUpdateAndOnlyWhenThereIsASignal(t *testing.T) {
+	th := newThermostat()
+	signal := &countingSignal{}
+	events := &recorder{}
+
+	// No signal handed over yet: nothing to call, and nothing breaks.
+	if err := th.processNewState(thermostatUpdate("OFF"), time.Now(), events.publish); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = th.SetChangeSignal(signal)
+	_ = th.processNewState(thermostatUpdate("HEATING"), time.Now(), events.publish)
+	_ = th.processNewState(thermostatUpdate("HEATING"), time.Now(), events.publish)
+
+	if signal.value() != 2 {
+		t.Errorf("every applied update is signaled, changed or not, got %d", signal.value())
+	}
+
+	if err := th.processNewState("not a thermostat", time.Now(), events.publish); err == nil || signal.value() != 2 {
+		t.Error("an update that is refused is not signaled")
+	}
+
+	_ = th.SetChangeSignal(nil)
+	_ = th.processNewState(thermostatUpdate("OFF"), time.Now(), events.publish)
+
+	if signal.value() != 2 {
+		t.Error("nothing is signaled once the signal has been taken away")
+	}
+}
+
+func TestChangeSignal_ARestoreDoesNotSignalAndHeldUpdatesSignalWhenTheyAreApplied(t *testing.T) {
+	loop := newPluginLoop(t)
+	wt := newWireless()
+	signal := &countingSignal{}
+	repo := &fakeRepo{release: make(chan struct{}), samples: []tracking.DataSample{wirelessRow(hour(1), 12, nil, 0)}}
+
+	loop.run(func() {
+		_ = wt.SetChangeSignal(signal)
+		wt.ExpectHistory(quiet, loop.enqueue)
+	})
+	loop.run(func() { _ = wt.SetHistoryRepo(repo) })
+	loop.run(func() { _ = wt.ProcessNewState(wirelessUpdate(13, time.Now()), (&recorder{}).publish) })
+
+	if signal.value() != 0 {
+		t.Fatal("an update held for the restore is not signaled: the entity has nothing current to be sampled")
+	}
+
+	close(repo.release)
+	loop.waitLive(t, func() *entityHistory { return wt.history })
+
+	if signal.value() != 1 {
+		t.Errorf("the held update is signaled when it is applied, and the restore itself is not, got %d", signal.value())
+	}
+}
+
+func TestChangeSignal_ClosingTheEntityDropsTheSignal(t *testing.T) {
+	th := newThermostat()
+	signal := &countingSignal{}
+	_ = th.SetChangeSignal(signal)
+
+	th.CloseStubIfPresent()
+	_ = th.processNewState(thermostatUpdate("OFF"), time.Now(), (&recorder{}).publish)
+
+	if signal.value() != 0 {
+		t.Error("a closed entity must not signal")
+	}
+}

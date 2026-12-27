@@ -88,6 +88,7 @@ func (t *Thermostat) GetStub(container spi.IPMAASContainer) entities.Thermostat 
 // goroutine, like GetStub.
 func (t *Thermostat) CloseStubIfPresent() {
 	t.history.close()
+	t.changeSignal = nil
 
 	if t.stub != nil {
 		t.stub.close()
@@ -127,6 +128,7 @@ func (t *Thermostat) GetState() any {
 	snapshot := *t
 	snapshot.stub = nil
 	snapshot.history = nil
+	snapshot.changeSignal = nil
 
 	return snapshot
 }
@@ -280,6 +282,8 @@ func (t *Thermostat) processNewState(
 		}
 		publishEventFunc(t.PmaasEntityId, event)
 	}
+
+	t.signalChange()
 
 	return nil
 }

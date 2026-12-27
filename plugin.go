@@ -386,38 +386,61 @@ func (p *plugin) processEntity(
 	// regardless of which arrived first.
 	p.removeRemoteShadowsOf(id)
 
+	// The producer's stub says how it reports changes, which decides how the entity is tracked, and gives the initial
+	// state. It is the producer's own, and must not be closed here.
+	sourceStub := p.createSourceStub(id, sourceStubFactory)
+	trackingMode := trackingModeOf(sourceStub)
+
 	var tracked common.IStateTracker
 
 	if entityType.AssignableTo(IThermostatType) {
-		tracked = p.registerThermostat(id, name)
+		tracked = p.registerThermostat(id, name, trackingMode)
 	} else {
-		tracked = p.registerWirelessThermometer(id, name)
+		tracked = p.registerWirelessThermometer(id, name, trackingMode)
 	}
 
 	if tracked != nil {
-		p.loadInitialState(id, tracked, sourceStubFactory)
+		p.loadInitialState(id, tracked, sourceStub)
 	}
+}
+
+// createSourceStub creates the producer's stub, or returns nil for a producer that does not publish one (a nil factory,
+// bluetooth today) or whose stub could not be created.
+//
+// This blocks on the producer's goroutine, so it must not be called from anything the producer could be waiting on.
+func (p *plugin) createSourceStub(id string, sourceStubFactory func() (any, error)) any {
+	if sourceStubFactory == nil {
+		return nil
+	}
+
+	sourceStub, err := sourceStubFactory()
+
+	if err != nil {
+		p.log.Error("unable to create stub of the source", "id", id, "error", err)
+		return nil
+	}
+
+	return sourceStub
+}
+
+// trackingModeOf is how the entity hosted for a producer is tracked: by push if the producer's stub says it tells us when
+// something changes, and by polling, the default, if it says it has to be asked, or says nothing.
+func trackingModeOf(sourceStub any) int {
+	if hint, ok := sourceStub.(environmental.ITrackingModeHint); ok && hint.TrackingMode() == tracking.ModePush {
+		return tracking.ModePush
+	}
+
+	return tracking.ModePoll
 }
 
 // loadInitialState seeds a newly tracked entity from its source's current state, so an entity
 // registered before this plugin started doesn't show no data until the source's next state change.
-// Needs the producer to publish a stub implementing the environment interface; one that doesn't
-// (nil factory) is simply skipped and the entity waits for its first state change event. The source
-// stub is owned by the producer and must not be closed here.
+// Needs the producer to publish a stub implementing the environment interface; a nil stub, or one that doesn't,
+// is simply skipped and the entity waits for its first state change event.
 //
-// This blocks on the producer's goroutine twice (stub factory, then the state read), so it must not
-// be called from anything the producer could be waiting on.
-func (p *plugin) loadInitialState(id string, tracked common.IStateTracker, sourceStubFactory func() (any, error)) {
-	if sourceStubFactory == nil {
-		return
-	}
-
-	sourceStub, err := sourceStubFactory()
-	if err != nil {
-		p.log.Error("unable to create stub for initial state", "id", id, "error", err)
-		return
-	}
-
+// This blocks on the producer's goroutine for the state read, so it must not be called from anything the
+// producer could be waiting on.
+func (p *plugin) loadInitialState(id string, tracked common.IStateTracker, sourceStub any) {
 	var initialState any
 
 	switch typedStub := sourceStub.(type) {
@@ -449,10 +472,10 @@ func (p *plugin) expectsHistory(trackingConfig tracking.Config) bool {
 }
 
 // buildTrackingConfig builds the tracking.Config shared by every re-hosted entity kind: unnamed
-// devices aren't tracked at all, everything else polls its own stub every 5 minutes under a name
-// prefixed by the entity kind.
+// devices aren't tracked at all, everything else is tracked under a name prefixed by the entity kind: by polling its
+// own stub every 5 minutes, or by push (sampled when it signals a change) if the producer reports that way.
 func buildTrackingConfig(
-	kindPrefix string, name string, dataType reflect.Type, insertArgFn tracking.InsertArgFactoryFunc,
+	kindPrefix string, name string, trackingMode int, dataType reflect.Type, insertArgFn tracking.InsertArgFactoryFunc,
 	restoreFn tracking.RestoreFunc,
 ) tracking.Config {
 	if name == "" {
@@ -460,7 +483,7 @@ func buildTrackingConfig(
 		return tracking.Config{}
 	}
 
-	return tracking.Config{
+	config := tracking.Config{
 		TrackingMode:        tracking.ModePoll,
 		PollIntervalSeconds: 300,
 		Name:                buildTrackingName(kindPrefix, name),
@@ -470,13 +493,21 @@ func buildTrackingConfig(
 			RestoreFn:          restoreFn,
 		},
 	}
+
+	if trackingMode == tracking.ModePush {
+		// Sampled when the entity says it changed, not at an interval.
+		config.TrackingMode = tracking.ModePush
+		config.PollIntervalSeconds = 0
+	}
+
+	return config
 }
 
 // registerWirelessThermometer returns nil if the entity couldn't be registered with the container.
-func (p *plugin) registerWirelessThermometer(id string, name string) common.IStateTracker {
+func (p *plugin) registerWirelessThermometer(id string, name string, trackingMode int) common.IStateTracker {
 	trackingConfig := buildTrackingConfig(
-		"WirelessThermometer", name, data.WirelessThermometerDataType, data.WirelessThermometerDataToInsertArgs,
-		data.WirelessThermometerDataRestore)
+		"WirelessThermometer", name, trackingMode, data.WirelessThermometerDataType,
+		data.WirelessThermometerDataToInsertArgs, data.WirelessThermometerDataRestore)
 
 	instance := thermometer.CreateWirelessThermometer(
 		p.state.nextEntityId(), id, name, entities.WirelessThermometerType, trackingConfig)
@@ -517,9 +548,10 @@ func (p *plugin) registerWirelessThermometer(id string, name string) common.ISta
 }
 
 // registerThermostat returns nil if the entity couldn't be registered with the container.
-func (p *plugin) registerThermostat(id string, name string) common.IStateTracker {
+func (p *plugin) registerThermostat(id string, name string, trackingMode int) common.IStateTracker {
 	trackingConfig := buildTrackingConfig(
-		"Thermostat", name, data.ThermostatDataType, data.ThermostatDataToInsertArgs, data.ThermostatDataRestore)
+		"Thermostat", name, trackingMode, data.ThermostatDataType, data.ThermostatDataToInsertArgs,
+		data.ThermostatDataRestore)
 
 	instance := thermometer.CreateThermostat(
 		p.state.nextEntityId(), id, name, entities.ThermostatType, trackingConfig)
