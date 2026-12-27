@@ -67,6 +67,7 @@ func (wt *WirelessThermometer) GetStub(container spi.IPMAASContainer) entities.W
 func (wt *WirelessThermometer) CloseStubIfPresent() {
 	wt.history.close()
 	wt.changeSignal = nil
+	wt.historyRepo = nil
 
 	if wt.stub != nil {
 		wt.stub.close()
@@ -101,6 +102,7 @@ func (wt *WirelessThermometer) GetState() any {
 	snapshot.stub = nil
 	snapshot.history = nil
 	snapshot.changeSignal = nil
+	snapshot.historyRepo = nil
 
 	return snapshot
 }

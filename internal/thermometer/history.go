@@ -82,6 +82,12 @@ func (t *Thermometer) expectHistory(log *slog.Logger, enqueue func(func()) error
 	}()
 }
 
+// HistoryRepo is the entity's history repo, or nil if it has none (it is not tracked, the history provider is absent, or it has
+// not arrived yet). It belongs to the plugin goroutine to ask, but what it returns is safe to use from any goroutine.
+func (t *Thermometer) HistoryRepo() tracking.TrackableHistoryRepo {
+	return t.historyRepo
+}
+
 // StopExpectingHistory is for an entity whose registration failed: nothing will ever hand it a repo, so it does not
 // wait for one.
 func (t *Thermometer) StopExpectingHistory() {
@@ -91,6 +97,9 @@ func (t *Thermometer) StopExpectingHistory() {
 // SetHistoryRepo is called on the plugin goroutine when the history repo arrives or is taken away. The first repo starts a
 // restore of the entity's state, unless live tracking has already begun.
 func (t *Thermometer) SetHistoryRepo(historyRepo tracking.TrackableHistoryRepo) error {
+	// Kept for the entity's page, which reads its history through it, whether or not the entity restores from it.
+	t.historyRepo = historyRepo
+
 	if t.history == nil {
 		return nil
 	}

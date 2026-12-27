@@ -1,0 +1,150 @@
+package http
+
+import (
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"strings"
+	"testing"
+	"text/template"
+
+	"github.com/avanha/pmaas-plugin-environment/internal/thermometer"
+	"github.com/avanha/pmaas-spi"
+)
+
+// engineContainer parses a template from the plugin's content, as the template engine plugin does.
+type engineContainer struct {
+	spi.IPMAASContainer
+}
+
+func (c *engineContainer) GetTemplate(info *spi.TemplateInfo) (spi.CompiledTemplate, error) {
+	content, err := fs.Sub(contentFS, "content")
+	if err != nil {
+		return spi.CompiledTemplate{}, err
+	}
+
+	root, err := template.New("unused_root").Funcs(info.FuncMap).ParseFS(content, info.Paths...)
+	if err != nil {
+		return spi.CompiledTemplate{}, err
+	}
+
+	return spi.CompiledTemplate{Instance: root.Templates()[0], Styles: info.Styles, Scripts: info.Scripts}, nil
+}
+
+func newTestHandler() *Handler {
+	return &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil)), container: &engineContainer{}}
+}
+
+const slashedId = "github.com/avanha/pmaas-plugin-environment_environment_Thermostat_1"
+
+func TestCard_TheTitleLinksToThePageOfAnEntityThatHasOne(t *testing.T) {
+	for name, factory := range map[string]func() (spi.EntityRenderer, error){
+		"wireless":   newTestHandler().wirelessThermometerRendererFactory,
+		"thermostat": newTestHandler().thermostatRendererFactory,
+	} {
+		renderer, err := factory()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var linked, plain strings.Builder
+
+		switch name {
+		case "wireless":
+			state := &thermometer.WirelessThermometer{}
+			state.Name, state.PmaasEntityId, state.HasDetailPage = "Patio", slashedId, true
+			mustRender(t, renderer, &linked, state)
+
+			other := &thermometer.WirelessThermometer{}
+			other.Name, other.PmaasEntityId = "Patio", slashedId
+			mustRender(t, renderer, &plain, other)
+		default:
+			state := &thermometer.Thermostat{}
+			state.Name, state.PmaasEntityId, state.HasDetailPage = "Patio", slashedId, true
+			mustRender(t, renderer, &linked, state)
+
+			other := &thermometer.Thermostat{}
+			other.Name, other.PmaasEntityId = "Patio", slashedId
+			mustRender(t, renderer, &plain, other)
+		}
+
+		want := `<a class="detail-link" href="/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1">Patio</a>`
+
+		if !strings.Contains(linked.String(), want) {
+			t.Errorf("%s: the title should link to the page, with the id escaped:\n%s", name, linked.String())
+		}
+
+		if strings.Contains(plain.String(), "detail-link") || !strings.Contains(plain.String(), `<div class="name">Patio</div>`) {
+			t.Errorf("%s: a mirrored copy has no page to link to:\n%s", name, plain.String())
+		}
+	}
+}
+
+func mustRender(t *testing.T, renderer spi.EntityRenderer, w io.Writer, entity any) {
+	t.Helper()
+
+	if err := renderer.StreamingRenderFunc(w, entity); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *testing.T) {
+	h := newTestHandler()
+	renderer, err := h.detailRendererFactory(h.wirelessThermometerRendererFactory)()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state := &thermometer.WirelessThermometer{}
+	state.Name, state.PmaasEntityId, state.HasDetailPage = "Patio", slashedId, true
+
+	var page strings.Builder
+
+	mustRender(t, renderer, &page, spi.EntityDetail{EntityId: slashedId, Name: "Patio", Value: state})
+
+	for _, want := range []string{
+		`class="environment-detail"`,
+		`entity-environment-wireless-thermometer`,
+		`data-entity="` + slashedId + `"`,
+		`href="/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source=climate"`,
+	} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("the page does not have %q:\n%s", want, page.String())
+		}
+	}
+
+	if strings.Count(page.String(), "<div") != strings.Count(page.String(), "</div>") {
+		t.Errorf("the page's markup does not balance:\n%s", page.String())
+	}
+
+	styles := strings.Join(renderer.Styles, " ")
+
+	if !strings.Contains(styles, "css/wireless_thermometer.css") || !strings.Contains(styles, "css/detail.css") {
+		t.Errorf("the styles of the card and of the page: %v", renderer.Styles)
+	}
+}
+
+func TestDetailRenderer_ARendererFailureOrAWrongValueIsAnError(t *testing.T) {
+	h := newTestHandler()
+	renderer, err := h.detailRendererFactory(h.thermostatRendererFactory)()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := renderer.StreamingRenderFunc(io.Discard, "not a detail"); err == nil {
+		t.Error("a value that is not an EntityDetail is refused")
+	}
+
+	if err := renderer.StreamingRenderFunc(io.Discard, spi.EntityDetail{Value: &thermometer.WirelessThermometer{}}); err == nil {
+		t.Error("a card of another kind is refused")
+	}
+
+	failing := func() (spi.EntityRenderer, error) { return spi.EntityRenderer{}, errors.New("no card") }
+
+	if _, err := h.detailRendererFactory(failing)(); err == nil {
+		t.Error("a card that cannot be made means no page")
+	}
+}

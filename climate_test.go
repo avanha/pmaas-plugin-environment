@@ -1,0 +1,374 @@
+package environment
+
+import (
+	"context"
+	"errors"
+	"math"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/avanha/pmaas-plugin-environment/entities"
+	"github.com/avanha/pmaas-plugin-environment/internal/common"
+	"github.com/avanha/pmaas-plugin-environment/internal/thermometer"
+	"github.com/avanha/pmaas-spi"
+	"github.com/avanha/pmaas-spi/tracking"
+)
+
+// rangeRepo is a history repo whose Range is a function; the rest of the repo is not used by a data source.
+type rangeRepo struct {
+	tracking.TrackableHistoryRepo
+
+	queries []tracking.RangeQuery
+	rangeFn func(ctx context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series]
+}
+
+func (r *rangeRepo) Range(ctx context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+	r.queries = append(r.queries, query)
+
+	return r.rangeFn(ctx, query)
+}
+
+func seriesOf(times []time.Time, temperature []any, humidity []any, truncated bool) tracking.Series {
+	return tracking.Series{
+		Times:     times,
+		Columns:   []tracking.SeriesColumn{{Name: "Temperature", Values: temperature}, {Name: "Humidity", Values: humidity}},
+		Truncated: truncated,
+	}
+}
+
+func climateRequest(from time.Time, to time.Time, maxPoints int) spi.DataRequest {
+	return spi.DataRequest{Context: context.Background(), Source: ClimateSource, From: from, To: to, MaxPoints: maxPoints, Location: time.UTC}
+}
+
+var day = time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+
+func TestQueryClimate_ReturnsTheStoredRowsWhenThereAreNoMoreThanTheRequesterCanUse(t *testing.T) {
+	repo := &rangeRepo{rangeFn: func(context.Context, tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Result: seriesOf(
+			[]time.Time{day.Add(time.Hour), day.Add(2*time.Hour + 500*time.Millisecond)},
+			[]any{20.5, float64(21)}, []any{40.0, nil}, false)}
+	}}
+
+	response, err := queryClimate(context.Background(), repo, climateRequest(day, day.Add(24*time.Hour), 500))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(repo.queries) != 1 || !repo.queries[0].Bucket.IsZero() || repo.queries[0].Limit != 500 {
+		t.Fatalf("one raw query, limited to what the requester can use: %+v", repo.queries)
+	}
+
+	if len(response.Times) != 2 || response.Times[0] != float64(day.Add(time.Hour).Unix()) || response.Times[1] != float64(day.Add(2*time.Hour).Unix())+0.5 {
+		t.Errorf("times are the rows' own, in epoch seconds: %v", response.Times)
+	}
+
+	if len(response.Columns) != 2 || response.Columns[0].Name != "temperature" || response.Columns[0].Unit != "C" ||
+		response.Columns[1].Name != "humidity" || response.Columns[1].Unit != "%" {
+		t.Fatalf("unexpected columns %+v", response.Columns)
+	}
+
+	humidity := response.Columns[1].Values
+
+	if *humidity[0] != 40 || humidity[1] != nil {
+		t.Errorf("a missing humidity is a gap, got %v", humidity)
+	}
+}
+
+func TestQueryClimate_GroupsIntoBucketsWhenThereAreMoreRowsThanTheRequesterCanUse(t *testing.T) {
+	repo := &rangeRepo{}
+	repo.rangeFn = func(_ context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		if query.Bucket.IsZero() {
+			return tracking.ResultOrError[tracking.Series]{Result: seriesOf(nil, nil, nil, true)}
+		}
+
+		return tracking.ResultOrError[tracking.Series]{Result: seriesOf(
+			[]time.Time{day, day.Add(time.Hour), day.Add(2 * time.Hour)},
+			[]any{20.0, nil, 22.0}, []any{50.0, nil, 52.0}, false)}
+	}
+
+	// A week at 168 points is an hour a point.
+	response, err := queryClimate(context.Background(), repo, climateRequest(day, day.Add(7*24*time.Hour), 168))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(repo.queries) != 2 || repo.queries[1].Bucket.Width != time.Hour || repo.queries[1].Bucket.CalendarDay {
+		t.Fatalf("the raw query, then an hourly one: %+v", repo.queries)
+	}
+
+	for _, field := range repo.queries[1].Fields {
+		if field.Aggregate != tracking.AggregateAvg {
+			t.Errorf("each bucket is the average of its rows: %+v", field)
+		}
+	}
+
+	if len(response.Times) != 3 || response.Columns[0].Values[1] != nil || *response.Columns[0].Values[2] != 22 {
+		t.Errorf("an empty bucket is a gap, and nothing is interpolated: %+v", response)
+	}
+}
+
+func TestBucketFor_PicksTheSmallestStepThatFitsAndADayIsACalendarDayInANamedZone(t *testing.T) {
+	cases := []struct {
+		name     string
+		rangeFor time.Duration
+		points   int
+		location *time.Location
+		want     tracking.Bucket
+	}{
+		{"a day at 500", 24 * time.Hour, 500, time.UTC, tracking.Bucket{Width: 5 * time.Minute}},
+		{"a day at 96", 24 * time.Hour, 96, time.UTC, tracking.Bucket{Width: 15 * time.Minute}},
+		{"a week at 168", 7 * 24 * time.Hour, 168, time.UTC, tracking.Bucket{Width: time.Hour}},
+		{"a month at 500 is 1.4 hours a point, so 6", 30 * 24 * time.Hour, 500, time.UTC, tracking.Bucket{Width: 6 * time.Hour}},
+		{"a month at 1000 is under an hour a point", 30 * 24 * time.Hour, 1000, time.UTC, tracking.Bucket{Width: time.Hour}},
+		{"a year at 100 is days, in the zone", 365 * 24 * time.Hour, 100, time.UTC, tracking.Bucket{CalendarDay: true, TimeZone: "UTC"}},
+		{"days in the server's zone have no name, so they are 24 hours", 365 * 24 * time.Hour, 100, time.Local, tracking.Bucket{Width: 24 * time.Hour}},
+		{"less than a minute a point is a minute", time.Hour, 2000, time.UTC, tracking.Bucket{Width: time.Minute}},
+	}
+
+	for _, c := range cases {
+		request := climateRequest(day, day.Add(c.rangeFor), c.points)
+		request.Location = c.location
+
+		if got := bucketFor(request); got != c.want {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestQueryClimate_ALeavesOutAHumidityColumnThatHasNoValues(t *testing.T) {
+	repo := &rangeRepo{rangeFn: func(context.Context, tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Result: seriesOf(
+			[]time.Time{day, day.Add(time.Minute)}, []any{1.0, 2.0}, []any{nil, nil}, false)}
+	}}
+
+	response, err := queryClimate(context.Background(), repo, climateRequest(day, day.Add(time.Hour), 100))
+
+	if err != nil || len(response.Columns) != 1 || response.Columns[0].Name != "temperature" {
+		t.Errorf("a thermometer with no humidity sensor has only a temperature: %+v %v", response, err)
+	}
+}
+
+func TestQueryClimate_NoRepoOrNoHistoryIsAnEmptyResponseNotAnError(t *testing.T) {
+	response, err := queryClimate(context.Background(), nil, climateRequest(day, day.Add(time.Hour), 100))
+
+	if err != nil || len(response.Times) != 0 {
+		t.Errorf("no repo: %+v %v", response, err)
+	}
+
+	repo := &rangeRepo{rangeFn: func(context.Context, tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Error: tracking.ErrNoData}
+	}}
+
+	response, err = queryClimate(context.Background(), repo, climateRequest(day, day.Add(time.Hour), 100))
+
+	if err != nil || len(response.Times) != 0 {
+		t.Errorf("no data: %+v %v", response, err)
+	}
+}
+
+func TestQueryClimate_ErrorsKeepTheirMeaning(t *testing.T) {
+	failure := errors.New("connection reset")
+	repo := &rangeRepo{rangeFn: func(context.Context, tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Error: failure}
+	}}
+
+	if _, err := queryClimate(context.Background(), repo, climateRequest(day, day.Add(time.Hour), 100)); !errors.Is(err, failure) {
+		t.Errorf("a failure is passed on: %v", err)
+	}
+
+	repo.rangeFn = func(context.Context, tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Error: tracking.ErrTooManyRows}
+	}
+
+	if _, err := queryClimate(context.Background(), repo, climateRequest(day, day.Add(time.Hour), 100)); !errors.Is(err, spi.ErrDataBadRequest) {
+		t.Errorf("too many rows is a request that asks for too much: %v", err)
+	}
+}
+
+func TestClimateResponse_NaNAndUnknownTypesAreGapsAndIntegersAreNumbers(t *testing.T) {
+	response := climateResponse(seriesOf([]time.Time{day, day, day, day},
+		[]any{int64(3), float32(1.5), math.NaN(), "oops"}, []any{nil, nil, nil, nil}, false))
+
+	values := response.Columns[0].Values
+
+	if *values[0] != 3 || *values[1] != 1.5 || values[3] != nil {
+		t.Errorf("unexpected values %v", values)
+	}
+}
+
+// --- the data source on the plugin ---
+
+// hostedThermometer hosts a thermostat for a source and gives it the repo, and returns its PMAAS id.
+func hostedThermometer(t *testing.T, p *plugin, source string, repo tracking.TrackableHistoryRepo) string {
+	t.Helper()
+
+	p.processEntity(source, IThermostatType, "Hall", nil)
+
+	entity, ok := p.state.entities[source].(*thermometer.Thermostat)
+
+	if !ok {
+		t.Fatalf("no thermostat hosted for %s", source)
+	}
+
+	if err := entity.SetHistoryRepo(repo); err != nil {
+		t.Fatal(err)
+	}
+
+	return entity.GetPmaasEntityId()
+}
+
+func TestClimateDataSource_QueriesTheRepoOfTheEntityWithThePmaasIdOffThePluginGoroutine(t *testing.T) {
+	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
+	release := make(chan struct{})
+	repo := &rangeRepo{rangeFn: func(context.Context, tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		<-release
+
+		return tracking.ResultOrError[tracking.Series]{Result: seriesOf([]time.Time{day}, []any{19.5}, []any{nil}, false)}
+	}}
+
+	id := hostedThermometer(t, p, "nest_1", repo)
+
+	resultCh := p.climateDataSource(id, climateRequest(day, day.Add(time.Hour), 100))
+
+	// The source has returned while the query is still running: the plugin goroutine was not held by it.
+	select {
+	case <-resultCh:
+		t.Fatal("the query has not finished, so there is no result yet")
+	default:
+	}
+
+	close(release)
+
+	select {
+	case result := <-resultCh:
+		if result.Err != nil || len(result.Response.Times) != 1 || *result.Response.Columns[0].Values[0] != 19.5 {
+			t.Errorf("unexpected result %+v", result)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no result")
+	}
+}
+
+func TestClimateDataSource_AnUnknownEntityIsNotFoundAndAnEntityWithNoRepoHasNoData(t *testing.T) {
+	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
+	id := hostedThermometer(t, p, "nest_1", nil)
+
+	if result := <-p.climateDataSource("environment_nobody", climateRequest(day, day.Add(time.Hour), 100)); !errors.Is(result.Err, spi.ErrDataNotFound) {
+		t.Errorf("an entity this plugin does not host: %v", result.Err)
+	}
+
+	if result := <-p.climateDataSource(id, climateRequest(day, day.Add(time.Hour), 100)); result.Err != nil || len(result.Response.Times) != 0 {
+		t.Errorf("no repo is no data, not a failure: %+v", result)
+	}
+}
+
+func TestClimateDataSource_IsRegisteredForBothKindsOfEntity(t *testing.T) {
+	container := &sourceRecorder{}
+	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
+	p.state.container = container
+
+	p.registerDataSources()
+
+	if len(container.registered) != 2 || container.registered[entities.WirelessThermometerType] != ClimateSource ||
+		container.registered[entities.ThermostatType] != ClimateSource {
+		t.Errorf("%v", container.registered)
+	}
+}
+
+func TestStop_CancelsTheQueriesThatAreRunningAndWaitsForThem(t *testing.T) {
+	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
+	started := make(chan struct{})
+	var finished atomic.Bool
+	repo := &rangeRepo{rangeFn: func(ctx context.Context, _ tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		close(started)
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond) // winding down takes a moment, which Stop must wait for
+		finished.Store(true)
+
+		return tracking.ResultOrError[tracking.Series]{Error: ctx.Err()}
+	}}
+
+	id := hostedThermometer(t, p, "nest_1", repo)
+
+	resultCh := p.climateDataSource(id, climateRequest(day, day.Add(time.Hour), 100))
+	<-started
+
+	done := p.Stop()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop did not finish")
+	}
+
+	if !finished.Load() {
+		t.Error("Stop finished before the query did")
+	}
+
+	if result := <-resultCh; !errors.Is(result.Err, context.Canceled) {
+		t.Errorf("the query was canceled by the stop: %v", result.Err)
+	}
+
+	// Nothing new starts once it has stopped.
+	if result := <-p.climateDataSource(id, climateRequest(day, day.Add(time.Hour), 100)); !errors.Is(result.Err, spi.ErrDataNotFound) {
+		t.Errorf("a stopped plugin does not start queries: %v", result.Err)
+	}
+}
+
+func TestClimateDataSource_TheRequestsContextEndsTheQuery(t *testing.T) {
+	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
+	started := make(chan struct{})
+	repo := &rangeRepo{rangeFn: func(ctx context.Context, _ tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		close(started)
+		<-ctx.Done()
+
+		return tracking.ResultOrError[tracking.Series]{Error: ctx.Err()}
+	}}
+
+	id := hostedThermometer(t, p, "nest_1", repo)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	request := climateRequest(day, day.Add(time.Hour), 100)
+	request.Context = ctx
+
+	resultCh := p.climateDataSource(id, request)
+	<-started
+	cancel()
+
+	select {
+	case result := <-resultCh:
+		if !errors.Is(result.Err, context.Canceled) {
+			t.Errorf("%v", result.Err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a canceled request must end its query")
+	}
+}
+
+func TestEntityCards_LinkToTheirPageOnlyWhenTheyHaveOne(t *testing.T) {
+	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
+	id := hostedThermometer(t, p, "nest_1", nil)
+
+	local, ok := p.state.entities["nest_1"].(common.IStateTracker)
+
+	if !ok {
+		t.Fatal("no entity")
+	}
+
+	state := local.GetState().(thermometer.Thermostat)
+
+	if state.DetailPath() != "/entity/"+id {
+		t.Errorf("a local entity's card links to its page: %q", state.DetailPath())
+	}
+
+	remote := thermometer.CreateThermostat(9, "far_away", "Far Away", entities.ThermostatType, tracking.Config{})
+	remote.PmaasEntityId = "environment_remote_9"
+
+	if remote.DetailPath() != "" || strings.Contains(remote.DetailPath(), "entity") {
+		t.Errorf("a mirrored copy has no page: %q", remote.DetailPath())
+	}
+}

@@ -1,0 +1,215 @@
+package environment
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"time"
+
+	"github.com/avanha/pmaas-plugin-environment/entities"
+	"github.com/avanha/pmaas-spi"
+	"github.com/avanha/pmaas-spi/tracking"
+)
+
+// ClimateSource is the name of the data source of the temperature and humidity of a thermometer or thermostat.
+const ClimateSource = "climate"
+
+// bucketSteps are the bucket widths a graph is grouped by, smallest first. A day is the largest: a range that needs more is still
+// grouped by the day.
+var bucketSteps = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour}
+
+// historyHolder is an entity that can be asked for its history repo.
+type historyHolder interface {
+	HistoryRepo() tracking.TrackableHistoryRepo
+}
+
+// registerDataSources registers the data sources of the pages of this plugin's entities, which are registered by their type.
+func (p *plugin) registerDataSources() {
+	for _, entityType := range []reflect.Type{entities.WirelessThermometerType, entities.ThermostatType} {
+		p.state.container.RegisterEntityDataSource(entityType, ClimateSource, p.climateDataSource)
+	}
+}
+
+// climateDataSource starts the query for the temperature and humidity of an entity. It runs on the plugin goroutine, where it finds
+// the entity and its repo, and hands the query to a goroutine of its own, which the plugin waits for when it stops (see StartDataQuery).
+func (p *plugin) climateDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	holder, found := p.findHistoryHolder(entityId)
+
+	// A query started after Stop began could not be waited for.
+	if !found || p.state.stopped {
+		return failedDataResult(spi.ErrDataNotFound)
+	}
+
+	repo := holder.HistoryRepo()
+
+	// The query ends when the request does, and when the plugin stops.
+	ctx, cancel := context.WithCancel(request.Context)
+	stop := context.AfterFunc(p.state.workersCtx, cancel)
+
+	return spi.StartDataQuery(ctx, &p.state.workers, func(ctx context.Context) (spi.DataResponse, error) {
+		defer cancel()
+		defer stop()
+
+		return queryClimate(ctx, repo, request)
+	})
+}
+
+// findHistoryHolder finds the entity with the PMAAS id among the entities this plugin hosts. It runs on the plugin goroutine.
+func (p *plugin) findHistoryHolder(pmaasEntityId string) (historyHolder, bool) {
+	for _, tracked := range p.state.entities {
+		if tracked.GetPmaasEntityId() != pmaasEntityId {
+			continue
+		}
+
+		holder, ok := tracked.(historyHolder)
+
+		return holder, ok
+	}
+
+	return nil, false
+}
+
+func failedDataResult(err error) <-chan spi.DataResult {
+	resultCh := make(chan spi.DataResult, 1)
+	resultCh <- spi.DataResult{Err: err}
+	close(resultCh)
+
+	return resultCh
+}
+
+// queryClimate reads the temperature and humidity of an entity over the requested range. It returns the rows as they are stored if they
+// are no more than the requester can use, and otherwise rows grouped into equal buckets, each the average of its rows: a bucket
+// with no rows is empty, and nothing is interpolated (see 3.11 of the entity history spec). An entity with no repo, or no history in
+// the range, has an empty response, and a humidity column only if some reading had humidity.
+func queryClimate(ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest) (spi.DataResponse, error) {
+	if repo == nil {
+		return spi.DataResponse{}, nil
+	}
+
+	series, err := rangeOf(ctx, repo, request, tracking.Bucket{}, 0)
+
+	if err == nil && series.Truncated {
+		bucket := bucketFor(request)
+		series, err = rangeOf(ctx, repo, request, bucket, tracking.AggregateAvg)
+	}
+
+	if errors.Is(err, tracking.ErrNoData) {
+		return spi.DataResponse{}, nil
+	}
+
+	if errors.Is(err, tracking.ErrTooManyRows) {
+		return spi.DataResponse{}, fmt.Errorf("%w: %v", spi.ErrDataBadRequest, err)
+	}
+
+	if err != nil {
+		return spi.DataResponse{}, err
+	}
+
+	return climateResponse(series), nil
+}
+
+func rangeOf(
+	ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, bucket tracking.Bucket,
+	aggregate tracking.Aggregate) (tracking.Series, error) {
+	query := tracking.RangeQuery{
+		From:   request.From,
+		To:     request.To,
+		Fields: []tracking.SeriesField{{Field: "Temperature", Aggregate: aggregate}, {Field: "Humidity", Aggregate: aggregate}},
+		Bucket: bucket,
+	}
+
+	if bucket.IsZero() {
+		query.Limit = request.MaxPoints
+	}
+
+	result := repo.Range(ctx, query)
+
+	return result.Result, result.Error
+}
+
+// bucketFor is the bucket for a request: the smallest step that makes no more than MaxPoints of the range, by the calendar day
+// when that is a day and the request has a time zone a database can use.
+func bucketFor(request spi.DataRequest) tracking.Bucket {
+	width := bucketSteps[len(bucketSteps)-1]
+	needed := request.To.Sub(request.From) / time.Duration(request.MaxPoints)
+
+	for _, step := range bucketSteps {
+		if step >= needed {
+			width = step
+
+			break
+		}
+	}
+
+	if width == 24*time.Hour && request.Location != nil && request.Location != time.Local && request.Location.String() != "Local" {
+		return tracking.Bucket{CalendarDay: true, TimeZone: request.Location.String()}
+	}
+
+	return tracking.Bucket{Width: width}
+}
+
+func climateResponse(series tracking.Series) spi.DataResponse {
+	times := make([]float64, len(series.Times))
+
+	for i, t := range series.Times {
+		times[i] = float64(t.UnixNano()) / 1e9
+	}
+
+	response := spi.DataResponse{Times: times}
+
+	for i, name := range []struct{ field, label, unit string }{{"Temperature", "temperature", "C"}, {"Humidity", "humidity", "%"}} {
+		if i >= len(series.Columns) {
+			break
+		}
+
+		values, hasValue := numbers(series.Columns[i].Values)
+
+		// A thermometer with no humidity sensor stores none, which would be a column of gaps.
+		if !hasValue && name.field == "Humidity" {
+			continue
+		}
+
+		response.Columns = append(response.Columns, spi.DataColumn{Name: name.label, Unit: name.unit, Values: spi.Values(values)})
+	}
+
+	return response
+}
+
+// numbers converts a column of stored values to numbers, a gap being NaN, and says whether it had any value.
+func numbers(values []any) (converted []float64, hasValue bool) {
+	converted = make([]float64, len(values))
+
+	for i, value := range values {
+		number, ok := toFloat(value)
+
+		if !ok {
+			converted[i] = math.NaN()
+
+			continue
+		}
+
+		converted[i] = number
+		hasValue = true
+	}
+
+	return converted, hasValue
+}
+
+func toFloat(value any) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return v, true
+	case float32:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case int32:
+		return float64(v), true
+	case int:
+		return float64(v), true
+	default:
+		return 0, false
+	}
+}

@@ -1,8 +1,10 @@
 package environment
 
 import (
+	"context"
 	"errors"
 	"log/slog"
+	"reflect"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ func newPluginWithContainer(container *viewContainer) *plugin {
 	p := &plugin{log: slog.New(slog.DiscardHandler), config: NewPluginConfig()}
 	p.state.container = container
 	p.state.entities = make(map[string]common.IStateTracker)
+	p.state.workersCtx, p.state.stopWorkers = context.WithCancel(context.Background())
 
 	return p
 }
@@ -237,4 +240,19 @@ func TestRegistration_ATrackedWirelessThermometerHonorsThePushHintToo(t *testing
 	if config := trackingConfigOf(t, p.state.entities["bt_1"]); config.TrackingMode != tracking.ModePush {
 		t.Errorf("the hint is not specific to thermostats: %+v", config)
 	}
+}
+
+// sourceRecorder is a container that records the data sources registered with it.
+type sourceRecorder struct {
+	spi.IPMAASContainer
+
+	registered map[reflect.Type]string
+}
+
+func (c *sourceRecorder) RegisterEntityDataSource(entityType reflect.Type, name string, _ spi.EntityDataSourceFunc) {
+	if c.registered == nil {
+		c.registered = map[reflect.Type]string{}
+	}
+
+	c.registered[entityType] = name
 }

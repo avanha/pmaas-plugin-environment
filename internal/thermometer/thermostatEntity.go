@@ -89,6 +89,7 @@ func (t *Thermostat) GetStub(container spi.IPMAASContainer) entities.Thermostat 
 func (t *Thermostat) CloseStubIfPresent() {
 	t.history.close()
 	t.changeSignal = nil
+	t.historyRepo = nil
 
 	if t.stub != nil {
 		t.stub.close()
@@ -129,6 +130,7 @@ func (t *Thermostat) GetState() any {
 	snapshot.stub = nil
 	snapshot.history = nil
 	snapshot.changeSignal = nil
+	snapshot.historyRepo = nil
 
 	return snapshot
 }

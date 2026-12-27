@@ -103,3 +103,12 @@
     text-align: right;
     font-size: 11pt;
 }
+
+.entity-environment-wireless-thermometer .title-row .name a.detail-link {
+    color: inherit;
+    text-decoration: none;
+}
+
+.entity-environment-wireless-thermometer .title-row .name a.detail-link:hover {
+    text-decoration: underline;
+}

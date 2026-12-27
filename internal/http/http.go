@@ -51,6 +51,13 @@ var thermostatTemplate = spi.TemplateInfo{
 	Styles: []string{"css/thermostat.css"},
 }
 
+// detailTemplate is what a page adds to the card of an entity. Its name is its own, as the template engine caches by name.
+var detailTemplate = spi.TemplateInfo{
+	Name:   "environment_detail",
+	Paths:  []string{"templates/detail.htmlt"},
+	Styles: []string{"css/detail.css"},
+}
+
 var listRenderOptions = spi.RenderListOptions{
 	Title: "Environmental Devices",
 }
@@ -80,6 +87,11 @@ func (h *Handler) Init(container spi.IPMAASContainer, entityStore common.EntityS
 		reflect.TypeFor[thermometer.WirelessThermometer](), h.wirelessThermometerRendererFactory)
 	container.RegisterEntityRenderer(
 		reflect.TypeFor[thermometer.Thermostat](), h.thermostatRendererFactory)
+	// The page of an entity: its card, and what is known of it beyond the card. The charts come to it from the data sources.
+	container.RegisterEntityDetailRenderer(
+		reflect.TypeFor[thermometer.WirelessThermometer](), h.detailRendererFactory(h.wirelessThermometerRendererFactory))
+	container.RegisterEntityDetailRenderer(
+		reflect.TypeFor[thermometer.Thermostat](), h.detailRendererFactory(h.thermostatRendererFactory))
 }
 
 func (h *Handler) handleHttpListRequest(w http.ResponseWriter, r *http.Request) {
@@ -186,6 +198,69 @@ func (h *Handler) thermostatRendererFactory() (spi.EntityRenderer, error) {
 	}
 
 	return spi.EntityRenderer{StreamingRenderFunc: renderer, Styles: compiledTemplate.Styles, Scripts: compiledTemplate.Scripts}, nil
+}
+
+// detailRendererFactory makes the factory of the detail renderer of an entity kind from the factory of its card renderer: the page
+// is the card, and below it what the page adds (see detailTemplate). The renderer is given a spi.EntityDetail.
+func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory) spi.EntityRendererFactory {
+	return func() (spi.EntityRenderer, error) {
+		card, err := cardFactory()
+
+		if err != nil {
+			return spi.EntityRenderer{}, err
+		}
+
+		page, err := h.container.GetTemplate(&detailTemplate)
+
+		if err != nil {
+			return spi.EntityRenderer{}, fmt.Errorf("unable to load detail template: %w", err)
+		}
+
+		renderer := func(w io.Writer, entity any) error {
+			detail, ok := entity.(spi.EntityDetail)
+
+			if !ok {
+				return errors.New("item is not an instance of EntityDetail")
+			}
+
+			if _, err := io.WriteString(w, `<div class="environment-detail"><div class="detail-card">`); err != nil {
+				return err
+			}
+
+			if err := card.StreamingRenderFunc(w, detail.Value); err != nil {
+				return err
+			}
+
+			if _, err := io.WriteString(w, `</div>`); err != nil {
+				return err
+			}
+
+			if err := page.Instance.Execute(w, detailPage{
+				EntityId: detail.EntityId, Name: detail.Name, ClimatePath: spi.EntityDataPath(detail.EntityId, "climate"),
+			}); err != nil {
+				return fmt.Errorf("unable to execute detail template: %w", err)
+			}
+
+			_, err := io.WriteString(w, `</div>`)
+
+			return err
+		}
+
+		return spi.EntityRenderer{
+			StreamingRenderFunc: renderer,
+			Styles:              append(append([]string{}, card.Styles...), page.Styles...),
+			Scripts:             append(append([]string{}, card.Scripts...), page.Scripts...),
+		}, nil
+	}
+}
+
+// detailPage is what the detail template is given.
+type detailPage struct {
+	EntityId string
+	Name     string
+
+	// ClimatePath is where the page's temperature and humidity chart gets its data.
+	ClimatePath string
 }
 
 func isOffline(connectivity environmental.Connectivity) bool {

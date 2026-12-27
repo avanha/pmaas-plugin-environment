@@ -5,6 +5,7 @@ import (
 
 	"github.com/avanha/pmaas-plugin-environment/data"
 	"github.com/avanha/pmaas-plugin-environment/internal/wrapper"
+	"github.com/avanha/pmaas-spi"
 	spienvironment "github.com/avanha/pmaas-spi/environment"
 	"github.com/avanha/pmaas-spi/tracking"
 )
@@ -35,6 +36,11 @@ type Thermometer struct {
 	// changeSignal is how the entity tells the history provider that its tracked data changed, when it is tracked by push.
 	// It is set and used on the plugin goroutine, and nil until the provider hands one over.
 	changeSignal tracking.ChangeSignal
+	// historyRepo is how the entity reads its own history, nil until the history provider hands one over.
+	historyRepo tracking.TrackableHistoryRepo
+	// HasDetailPage is whether the entity has a page of its own (see spi.EntityRoutePrefix) for its card to link to: a local entity
+	// has one, a copy mirrored from another node does not.
+	HasDetailPage bool
 	// restoredReading is true while the reading is the one restored from history, which has been stored already.
 	restoredReading bool
 }
@@ -43,6 +49,15 @@ const (
 	extremeLowSentinel  = 1000
 	extremeHighSentinel = -1000
 )
+
+// DetailPath is the path of the entity's page, or "" if it has none.
+func (t *Thermometer) DetailPath() string {
+	if !t.HasDetailPage || t.PmaasEntityId == "" {
+		return ""
+	}
+
+	return spi.EntityPath(t.PmaasEntityId)
+}
 
 func sameCalendarDay(a, b time.Time) bool {
 	aYear, aMonth, aDay := a.Date()

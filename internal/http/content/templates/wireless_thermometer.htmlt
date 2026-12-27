@@ -3,7 +3,7 @@
         <div class="stale-warning" title="No update in over an hour"><i class="bi bi-exclamation-triangle-fill"></i></div>
     {{end}}
     <div class="title-row">
-        <div class="name">{{.Name | html}}</div>
+        <div class="name">{{if .DetailPath}}<a class="detail-link" href="{{.DetailPath | html}}">{{.Name | html}}</a>{{else}}{{.Name | html}}{{end}}</div>
         {{if not .RSSIData.IsEmpty}}
             {{with .RSSIData -}}
             <div class="rssi-data">

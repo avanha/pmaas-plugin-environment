@@ -1,6 +1,7 @@
 package environment
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/avanha/pmaas-spi/logging"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"sync"
 
 	"github.com/avanha/pmaas-common/mailbox"
 	"github.com/avanha/pmaas-common/net/discovery"
@@ -38,6 +40,12 @@ type state struct {
 	// stopped is set once Stop begins, so work already queued on the plugin goroutine (e.g. a
 	// remote announcement) doesn't re-register entities after they've been torn down.
 	stopped bool
+
+	// workers are the data queries that run off the plugin goroutine (see climateDataSource), and workersCtx ends when the plugin
+	// stops, to end them. Stop waits for them.
+	workers     sync.WaitGroup
+	workersCtx  context.Context
+	stopWorkers context.CancelFunc
 
 	// netOutbox is how the plugin goroutine talks to netDiscovery without ever waiting on it - see
 	// postToNetDiscovery. Non-nil exactly when netDiscovery is.
@@ -72,6 +80,8 @@ func NewPlugin(config PluginConfig) Plugin {
 		httpHandler: httphandler.NewHandler(),
 	}
 
+	instance.state.workersCtx, instance.state.stopWorkers = context.WithCancel(context.Background())
+
 	return instance
 }
 
@@ -86,6 +96,7 @@ func (p *plugin) Init(container spi.IPMAASContainer) {
 	p.state.container = container
 	p.log = logging.For(container)
 	p.httpHandler.Init(container, &entityStoreAdapter{parent: p})
+	p.registerDataSources()
 }
 
 func (p *plugin) Start() {
@@ -101,12 +112,15 @@ func (p *plugin) Start() {
 // Stop runs on the plugin goroutine, so it must not wait on anything that itself needs that
 // goroutine. Net discovery does (its goroutine may be waiting to run something here), so its
 // shutdown happens on a background goroutine and Stop returns the callback channel the core waits
-// on, closing it once that's finished. The plugin goroutine stays free to run whatever discovery
+// on, closing it once that's finished, and once the data queries that run off the plugin goroutine have ended. The plugin goroutine stays free to run whatever discovery
 // still hands it (which does nothing, see state.stopped) in the meantime.
 func (p *plugin) Stop() chan func() {
 	p.log.Info("stopping")
 
 	p.state.stopped = true
+
+	// End the data queries that are running off this goroutine. The wait for them is below, off this goroutine too.
+	p.state.stopWorkers()
 
 	// Stop event delivery first so nothing new arrives while tearing down.
 	p.deregisterEventHandlers()
@@ -115,18 +129,19 @@ func (p *plugin) Stop() chan func() {
 	nd, netOutbox := p.state.netDiscovery, p.state.netOutbox
 	p.state.netDiscovery, p.state.netOutbox = nil, nil
 
-	if nd == nil {
-		return p.state.container.ClosedCallbackChannel()
-	}
-
 	callbackCh := make(chan func())
 
 	go func() {
+		defer close(callbackCh)
+
 		// Drain what the plugin already queued for discovery before it shuts down, so the last
 		// announcements go out ahead of Goodbye.
-		netOutbox.Stop()
-		nd.Stop()
-		close(callbackCh)
+		if nd != nil {
+			netOutbox.Stop()
+			nd.Stop()
+		}
+
+		p.state.workers.Wait()
 	}()
 
 	return callbackCh
@@ -539,6 +554,8 @@ func (p *plugin) registerWirelessThermometer(id string, name string, trackingMod
 	}
 
 	instance.PmaasEntityId = pmaasEntityId
+	// A local entity has a page (see spi.EntityRoutePrefix), which its card links to.
+	instance.HasDetailPage = true
 	p.state.entities[id] = instance
 	p.config.hosted.set(id, pmaasEntityId)
 	p.giveView(id, pmaasEntityId, instance)
@@ -578,6 +595,8 @@ func (p *plugin) registerThermostat(id string, name string, trackingMode int) co
 	}
 
 	instance.PmaasEntityId = pmaasEntityId
+	// A local entity has a page (see spi.EntityRoutePrefix), which its card links to.
+	instance.HasDetailPage = true
 	p.state.entities[id] = instance
 	p.config.hosted.set(id, pmaasEntityId)
 	p.giveView(id, pmaasEntityId, instance)
