@@ -271,8 +271,10 @@ type detailPage struct {
 // climateSeries is the temperature, on the left axis, and the humidity, on the right, as the chart script reads it (see its
 // header). The names are the climate data source's columns. A thermometer with no humidity has no such column, and the chart
 // leaves the series out.
-const climateSeries = `[{"name":"temperature","label":"Temperature","color":"#d9480f","axis":"left"},` +
-	`{"name":"humidity","label":"Humidity","color":"#1c7ed6","axis":"right"}]`
+// The temperature is blue and the humidity orange, which are far apart for most kinds of color vision; "convert" lets the chart
+// show the temperature in Fahrenheit as well, since the source's values are Celsius.
+const climateSeries = `[{"name":"temperature","label":"Temperature","color":"#1c7ed6","axis":"left","convert":"temperature"},` +
+	`{"name":"humidity","label":"Humidity","color":"#e8590c","axis":"right"}]`
 
 func isOffline(connectivity environmental.Connectivity) bool {
 	return connectivity == environmental.ConnectivityOffline

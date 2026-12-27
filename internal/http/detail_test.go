@@ -123,10 +123,11 @@ func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *test
 	attribute := page.String()[strings.Index(page.String(), `data-series="`)+len(`data-series="`):]
 	attribute = html.UnescapeString(attribute[:strings.Index(attribute, `"`)])
 
-	var series []struct{ Name, Label, Color, Axis string }
+	var series []struct{ Name, Label, Color, Axis, Convert string }
 
 	if err := json.Unmarshal([]byte(attribute), &series); err != nil || len(series) != 2 ||
-		series[0].Name != "temperature" || series[0].Axis != "left" || series[1].Name != "humidity" || series[1].Axis != "right" {
+		series[0].Name != "temperature" || series[0].Axis != "left" || series[1].Name != "humidity" || series[1].Axis != "right" ||
+		series[0].Color != "#1c7ed6" || series[1].Color != "#e8590c" || series[0].Convert != "temperature" || series[1].Convert != "" {
 		t.Errorf("the chart's series: %v %q", err, attribute)
 	}
 
