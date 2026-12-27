@@ -577,3 +577,56 @@ func TestThermostatRestore_ARestoredStatusThatIsStillCurrentKeepsItsTimeAndAChan
 		}
 	})
 }
+
+func TestThermostat_EveryUpdateIsCountedAndTheCountIsTracked(t *testing.T) {
+	th := newThermostat()
+	events := &recorder{}
+
+	for i := range 3 {
+		if err := th.processNewState(thermostatUpdate("OFF"), time.Now().Add(time.Duration(i)*time.Second), events.publish); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if th.UpdateCount != 3 {
+		t.Errorf("each update counts, changed or not, got %d", th.UpdateCount)
+	}
+
+	if got := th.Data().Data.(data.ThermostatData).UpdateCount; got != 3 {
+		t.Errorf("the count is tracked with the row, got %d", got)
+	}
+
+	if err := th.processNewState("not a thermostat", time.Now(), events.publish); err == nil || th.UpdateCount != 3 {
+		t.Error("an update that is refused is not counted")
+	}
+}
+
+func TestThermostatRestore_HeldUpdatesAreCountedWhenAppliedAndTheCountIsNotRestored(t *testing.T) {
+	loop := newPluginLoop(t)
+	th := newThermostat()
+	stored := thermostatRow(hour(5), "OFF", time.Time{})
+	row := stored.Data.(data.ThermostatData)
+	row.UpdateCount = 500
+	stored.Data = row
+	repo := &fakeRepo{release: make(chan struct{}), samples: []tracking.DataSample{stored}}
+
+	loop.run(func() { th.ExpectHistory(quiet, loop.enqueue) })
+	loop.run(func() { _ = th.SetHistoryRepo(repo) })
+	loop.run(func() {
+		_ = th.ProcessNewState(thermostatUpdate("OFF"), (&recorder{}).publish)
+		_ = th.ProcessNewState(thermostatUpdate("HEATING"), (&recorder{}).publish)
+
+		if th.UpdateCount != 0 {
+			t.Error("a held update is not applied, so not counted yet")
+		}
+	})
+
+	close(repo.release)
+	loop.waitLive(t, func() *entityHistory { return th.history })
+
+	loop.run(func() {
+		if th.UpdateCount != 2 {
+			t.Errorf("the count starts again at every restart: the 500 stored must not come back, got %d", th.UpdateCount)
+		}
+	})
+}

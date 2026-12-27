@@ -23,7 +23,11 @@ type ThermostatData struct {
 	// time of the change, not the time of the poll, and is stored only when it changes. The zero time means unknown:
 	// the status was first seen with no history of when it began.
 	HvacStatusSince time.Time `track:"onchange,nullable"`
-	LastUpdateTime  time.Time `track:"always"`
+	// UpdateCount is how many state updates the entity has received from its producer since the process started: an
+	// ever increasing count that starts again at every restart. The difference between two rows is how many updates
+	// the later one covers, which says how often the producer reports.
+	UpdateCount    int64     `track:"always"`
+	LastUpdateTime time.Time `track:"always"`
 }
 
 var ThermostatDataType = reflect.TypeOf((*ThermostatData)(nil)).Elem()
@@ -67,6 +71,6 @@ func ThermostatDataToInsertArgs(anyData *any) ([]any, error) {
 	// The order is that of the fields with a track tag, which is the order of the columns.
 	return []any{
 		sd.Temperature, humidity, sd.HvacStatus, sd.Mode, sd.EcoMode, heatSetpoint, coolSetpoint,
-		sd.Connectivity, hvacStatusSince, sd.LastUpdateTime,
+		sd.Connectivity, hvacStatusSince, sd.UpdateCount, sd.LastUpdateTime,
 	}, nil
 }

@@ -48,6 +48,10 @@ type Thermostat struct {
 	// change, not of the poll. It is restored from history across restarts. The zero time means unknown, which is the
 	// case until the first change is seen when there is no history of when the status began.
 	HvacStatusSince time.Time
+	// UpdateCount is how many updates of the state this entity has applied since it started, counting the one that
+	// seeded it at registration and each held update when it is applied. It is not restored: it starts again from 0 at
+	// every restart, and is tracked so that the rate of the producer's updates can be read from the history.
+	UpdateCount int64
 	// Mode is the configured mode (HEAT/COOL/HEATCOOL/OFF), independent of HvacStatus (what it's
 	// actually doing right now). A HEATCOOL-mode thermostat has both setpoints meaningful at once.
 	Mode         string
@@ -109,6 +113,7 @@ func (t *Thermostat) Data() tracking.DataSample {
 			CoolSetpoint:    t.CoolSetpoint,
 			Connectivity:    t.Connectivity,
 			HvacStatusSince: t.HvacStatusSince,
+			UpdateCount:     t.UpdateCount,
 			LastUpdateTime:  t.SensorData.LastUpdateTime,
 		},
 	}
@@ -162,6 +167,8 @@ func (t *Thermostat) processNewState(
 			"unable to process state for Thermostat %s, unexpected incoming state type: %T",
 			t.Id, newState)
 	}
+
+	t.UpdateCount++
 
 	var entityEvent *spievents.EntityEvent = nil
 	getEntityEvent := func() *spievents.EntityEvent {

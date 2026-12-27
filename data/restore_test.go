@@ -55,7 +55,8 @@ func TestThermostatDataToInsertArgs_FollowsTheOrderOfTheTrackedFields(t *testing
 	updated := since.Add(time.Hour)
 	var sample any = ThermostatData{
 		Temperature: 20.5, HasHumidity: true, Humidity: 40, HvacStatus: "HEATING", Mode: "HEAT", EcoMode: "OFF",
-		HeatSetpoint: 21, Connectivity: environment.ConnectivityOnline, HvacStatusSince: since, LastUpdateTime: updated,
+		HeatSetpoint: 21, Connectivity: environment.ConnectivityOnline, HvacStatusSince: since, UpdateCount: 7,
+		LastUpdateTime: updated,
 	}
 
 	args, err := ThermostatDataToInsertArgs(&sample)
@@ -65,7 +66,7 @@ func TestThermostatDataToInsertArgs_FollowsTheOrderOfTheTrackedFields(t *testing
 	}
 
 	expected := []any{
-		float32(20.5), float32(40), "HEATING", "HEAT", "OFF", float32(21), nil, environment.ConnectivityOnline, since, updated,
+		float32(20.5), float32(40), "HEATING", "HEAT", "OFF", float32(21), nil, environment.ConnectivityOnline, since, int64(7), updated,
 	}
 
 	if len(args) != len(expected) {
