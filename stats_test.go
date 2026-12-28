@@ -428,3 +428,33 @@ func TestDataSources_ThermostatsGetNoPeriodSignalOrBatterySourcesTheyCannotAnswe
 		t.Errorf("thermostat: %v", container.sources[entities.ThermostatType])
 	}
 }
+
+func TestQuerySeries_ABucketedSignalQueryAsksForTheLastBatteryLevelAndTheAverageSignal(t *testing.T) {
+	repo := &rangeRepo{rangeFn: func(_ context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		series := tracking.Series{Times: []time.Time{day, day.Add(time.Minute)}, Columns: []tracking.SeriesColumn{
+			{Values: []any{90.0, 90.0}}, {Values: []any{-60.0, -61.0}}}}
+		// The raw query is cut off, so the range is bucketed.
+		series.Truncated = query.Bucket.IsZero()
+
+		return tracking.ResultOrError[tracking.Series]{Result: series}
+	}}
+
+	if _, err := querySeries(context.Background(), repo, climateRequest(day, day.Add(7*24*time.Hour), 551), signalSpecs); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(repo.queries) != 2 {
+		t.Fatalf("a raw query and a bucketed one: %+v", repo.queries)
+	}
+
+	raw, bucketed := repo.queries[0], repo.queries[1]
+
+	if raw.Fields[0].Aggregate != 0 || raw.Fields[1].Aggregate != 0 {
+		t.Errorf("raw rows have no aggregate: %+v", raw.Fields)
+	}
+
+	if bucketed.Fields[0].Field != "BatteryLevel" || bucketed.Fields[0].Aggregate != tracking.AggregateLast ||
+		bucketed.Fields[1].Field != "RSSI" || bucketed.Fields[1].Aggregate != tracking.AggregateAvg {
+		t.Errorf("a field stored on change can only be asked for its last value: %+v", bucketed.Fields)
+	}
+}

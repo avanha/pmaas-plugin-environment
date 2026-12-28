@@ -26,6 +26,9 @@ type seriesSpec struct {
 	name     string
 	unit     string
 	optional bool
+	// last is whether the field is stored when it changes, which a bucket can only answer with its last value: an average of it is
+	// not defined, and the history refuses to compute one.
+	last bool
 }
 
 var (
@@ -35,7 +38,7 @@ var (
 	}
 	// Battery is stored when it changes, so a bucket or row without one carries the last (see the history repo).
 	signalSpecs = []seriesSpec{
-		{field: "BatteryLevel", name: "battery", unit: "%", optional: true},
+		{field: "BatteryLevel", name: "battery", unit: "%", optional: true, last: true},
 		{field: "RSSI", name: "rssi", unit: "dBm", optional: true},
 	}
 )
@@ -191,6 +194,10 @@ func rangeOf(
 
 	for i, spec := range specs {
 		fields[i] = tracking.SeriesField{Field: spec.field, Aggregate: aggregate}
+
+		if spec.last && !bucket.IsZero() {
+			fields[i].Aggregate = tracking.AggregateLast
+		}
 	}
 
 	query := tracking.RangeQuery{From: request.From, To: request.To, Fields: fields, Bucket: bucket}

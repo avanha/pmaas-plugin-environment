@@ -489,7 +489,8 @@ func TestQuerySeries_SignalFallsBackToBucketsLikeClimate(t *testing.T) {
 	}
 
 	if _, err := querySeries(context.Background(), repo, climateRequest(day, day.Add(30*24*time.Hour), 100), signalSpecs); err != nil ||
-		len(repo.queries) != 2 || repo.queries[1].Fields[0].Aggregate != tracking.AggregateAvg || repo.queries[1].Bucket.IsZero() {
+		len(repo.queries) != 2 || repo.queries[1].Fields[0].Aggregate != tracking.AggregateLast || repo.queries[1].Fields[1].Aggregate != tracking.AggregateAvg ||
+		repo.queries[1].Bucket.IsZero() {
 		t.Errorf("%v %+v", err, repo.queries)
 	}
 }
