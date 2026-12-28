@@ -1,7 +1,7 @@
 github.com/avanha/pmaas-common v0.0.5 h1:QeTvLZ4guLM58pKqpwdCh+rStbsVXLKNRjqGy9zrSb0=
 github.com/avanha/pmaas-common v0.0.5/go.mod h1:XkhgGSpKVnLrNbsuQLcuxzczTeMrf+FDZBhfxA+nJAY=
-github.com/avanha/pmaas-spi v0.0.26 h1:K/+eoCQ9vzsPc8Z2M2n0wEvn1ZKvpY0MI+49iT4KGwc=
-github.com/avanha/pmaas-spi v0.0.26/go.mod h1:vKV8Ke5QXei42A4agIgxypbznjLqFQyi2hvqSyoe7c0=
+github.com/avanha/pmaas-spi v0.0.27 h1:a1LeDb2mnV+Nsxppje0O4yvQxyIcJDsoZiqVIh9PTdI=
+github.com/avanha/pmaas-spi v0.0.27/go.mod h1:vKV8Ke5QXei42A4agIgxypbznjLqFQyi2hvqSyoe7c0=
 golang.org/x/net v0.59.0 h1:5zfYln+w5XCxwrnMMJPufRgNoXEaGxl0wo5GqPXyues=
 golang.org/x/net v0.59.0/go.mod h1:2DA/G1UfVbCpQPeWTmMPGY7Cs2PkBkwu743bVX5PIVg=
 golang.org/x/sys v0.48.0 h1:bbX/i/6MgT9BVLM9RT1thmxL04yeTAhbEz4SyadbXoo=

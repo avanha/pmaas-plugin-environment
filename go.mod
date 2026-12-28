@@ -4,7 +4,7 @@ go 1.27.1
 
 require (
 	github.com/avanha/pmaas-common v0.0.5
-	github.com/avanha/pmaas-spi v0.0.26
+	github.com/avanha/pmaas-spi v0.0.27
 )
 
 require (
