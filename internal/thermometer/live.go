@@ -3,6 +3,8 @@ package thermometer
 import (
 	"math"
 	"time"
+
+	spienvironment "github.com/avanha/pmaas-spi/environment"
 )
 
 // Live is the entity's state as the detail page shows it live: the current reading, the extremes of today, and for a wireless
@@ -35,6 +37,20 @@ type Live struct {
 	HasRSSI  bool
 	RSSI     int
 	RSSITime time.Time
+
+	// HasHvac is whether the entity is a thermostat, with what follows. HvacStatus is "OFF", "HEATING" or "COOLING", since when (zero
+	// when not known). A setpoint is only there when it is known and the mode uses it.
+	HasHvac         bool
+	HvacStatus      string
+	HvacStatusSince time.Time
+	HasHeatSetpoint bool
+	HeatSetpoint    float64
+	HasCoolSetpoint bool
+	CoolSetpoint    float64
+
+	// Connectivity is as the producer reports it, and ConnectivitySince when that began, if the producer said.
+	Connectivity      spienvironment.Connectivity
+	ConnectivitySince time.Time
 }
 
 // Live reads the live state. Call it on the plugin goroutine, which owns the entity.
@@ -102,4 +118,32 @@ func DewPoint(temperature float64, humidity float64) (float64, bool) {
 	gamma := math.Log(humidity/100) + b*temperature/(c+temperature)
 
 	return c * gamma / (b - gamma), true
+}
+
+// Live reads the live state, with what the HVAC is doing and its setpoints. Call it on the plugin goroutine.
+func (t *Thermostat) Live() Live {
+	live := t.Thermometer.Live()
+
+	live.HasHvac = true
+	live.HvacStatus = t.HvacStatus
+	live.HvacStatusSince = t.HvacStatusSince
+	live.Connectivity = t.Connectivity
+
+	switch t.Connectivity {
+	case spienvironment.ConnectivityOnline:
+		live.ConnectivitySince = t.OnlineSince
+	case spienvironment.ConnectivityOffline:
+		live.ConnectivitySince = t.OfflineSince
+	}
+
+	// A setpoint of zero is one the producer has not reported.
+	if (t.Mode == "HEAT" || t.Mode == "HEATCOOL") && t.HeatSetpoint != 0 {
+		live.HasHeatSetpoint, live.HeatSetpoint = true, float64(t.HeatSetpoint)
+	}
+
+	if (t.Mode == "COOL" || t.Mode == "HEATCOOL") && t.CoolSetpoint != 0 {
+		live.HasCoolSetpoint, live.CoolSetpoint = true, float64(t.CoolSetpoint)
+	}
+
+	return live
 }

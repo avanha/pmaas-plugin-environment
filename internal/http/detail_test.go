@@ -94,7 +94,7 @@ func mustRender(t *testing.T, renderer spi.EntityRenderer, w io.Writer, entity a
 
 func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *testing.T) {
 	h := newTestHandler()
-	renderer, err := h.detailRendererFactory(h.wirelessThermometerRendererFactory, false)()
+	renderer, err := h.detailRendererFactory(h.wirelessThermometerRendererFactory, false, false)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -147,7 +147,7 @@ func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *test
 
 func TestDetailRenderer_AKindWithNoCardHasNoCardAndTheStylesOfThePage(t *testing.T) {
 	h := newTestHandler()
-	renderer, err := h.detailRendererFactory(nil, true)()
+	renderer, err := h.detailRendererFactory(nil, true, false)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestDetailPage_HasTheLivePanelThePeriodThePanelsOfTheDaysAndTheBatteryWhere
 	h := newTestHandler()
 	path := "/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source="
 
-	wireless, err := h.detailRendererFactory(nil, true)()
+	wireless, err := h.detailRendererFactory(nil, true, false)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +203,7 @@ func TestDetailPage_HasTheLivePanelThePeriodThePanelsOfTheDaysAndTheBatteryWhere
 		t.Errorf("the table's columns: %v %q", err, attribute)
 	}
 
-	thermostat, err := h.detailRendererFactory(h.thermostatRendererFactory, false)()
+	thermostat, err := h.detailRendererFactory(h.thermostatRendererFactory, false, true)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestDetailPage_HasTheLivePanelThePeriodThePanelsOfTheDaysAndTheBatteryWhere
 
 func TestDetailRenderer_ARendererFailureOrAWrongValueIsAnError(t *testing.T) {
 	h := newTestHandler()
-	renderer, err := h.detailRendererFactory(h.thermostatRendererFactory, false)()
+	renderer, err := h.detailRendererFactory(h.thermostatRendererFactory, false, true)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestDetailRenderer_ARendererFailureOrAWrongValueIsAnError(t *testing.T) {
 
 	failing := func() (spi.EntityRenderer, error) { return spi.EntityRenderer{}, errors.New("no card") }
 
-	if _, err := h.detailRendererFactory(failing, false)(); err == nil {
+	if _, err := h.detailRendererFactory(failing, false, false)(); err == nil {
 		t.Error("a card that cannot be made means no page")
 	}
 }
@@ -281,7 +281,7 @@ func TestThermostatCard_EcoModeIsTheFirstOfTheModeIcons(t *testing.T) {
 func TestDetailPage_OnlyAWirelessThermometerHasTheBatteryAndSignalChart(t *testing.T) {
 	h := newTestHandler()
 
-	wireless, err := h.detailRendererFactory(nil, true)()
+	wireless, err := h.detailRendererFactory(nil, true, false)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +314,7 @@ func TestDetailPage_OnlyAWirelessThermometerHasTheBatteryAndSignalChart(t *testi
 		t.Errorf("the signal chart's series: %v %q", err, attribute)
 	}
 
-	thermostat, err := h.detailRendererFactory(h.thermostatRendererFactory, false)()
+	thermostat, err := h.detailRendererFactory(h.thermostatRendererFactory, false, true)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -329,5 +329,65 @@ func TestDetailPage_OnlyAWirelessThermometerHasTheBatteryAndSignalChart(t *testi
 
 	if strings.Count(page.String(), "<div") != strings.Count(page.String(), "</div>") {
 		t.Errorf("the markup does not balance:\n%s", page.String())
+	}
+}
+
+func TestDetailPage_AThermostatHasSetpointsOnItsChartAStripAndTheTotalsOfItsHeatingAndCooling(t *testing.T) {
+	h := newTestHandler()
+	path := "/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source="
+
+	renderer, err := h.detailRendererFactory(h.thermostatRendererFactory, false, true)()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var page strings.Builder
+
+	mustRender(t, renderer, &page, spi.EntityDetail{EntityId: slashedId, Name: "Hall", Value: &thermometer.Thermostat{}})
+
+	for _, want := range []string{
+		`class="pmaas-strip detail-strip" data-url="` + path + `state"`,
+		`class="pmaas-stats detail-runtime" data-url="` + path + `runtime"`,
+		`data-stat="hvac_status" data-format="hvac"`, `data-stat="heat_setpoint"`, `data-stat="cool_setpoint"`, `data-stat="connectivity"`,
+		`data-stat="heating_seconds" data-format="duration"`, `data-stat="observed_seconds"`,
+	} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("a thermostat's page does not have %q:\n%s", want, page.String())
+		}
+	}
+
+	attribute := page.String()[strings.Index(page.String(), `data-series="`)+len(`data-series="`):]
+	attribute = html.UnescapeString(attribute[:strings.Index(attribute, `"`)])
+
+	var series []struct {
+		Name, Axis, Scale, Convert, Style string
+		Dash                              bool
+	}
+
+	if err := json.Unmarshal([]byte(attribute), &series); err != nil || len(series) != 4 ||
+		series[2].Name != "heat_setpoint" || series[2].Scale != "temperature" || series[2].Style != "step" || !series[2].Dash || series[2].Convert != "temperature" ||
+		series[3].Name != "cool_setpoint" || series[3].Scale != "temperature" || series[3].Axis != "left" {
+		t.Errorf("the climate series: %v %q", err, attribute)
+	}
+
+	if strings.Count(page.String(), "<div") != strings.Count(page.String(), "</div>") {
+		t.Errorf("the markup does not balance:\n%s", page.String())
+	}
+
+	// A thermometer has none of it.
+	wireless, err := h.detailRendererFactory(nil, true, false)()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page.Reset()
+	mustRender(t, wireless, &page, spi.EntityDetail{EntityId: slashedId, Name: "Patio", Value: &thermometer.WirelessThermometer{}})
+
+	for _, unwanted := range []string{"detail-strip", "detail-runtime", "hvac_status", "heat_setpoint", "source=state", "source=runtime"} {
+		if strings.Contains(page.String(), unwanted) {
+			t.Errorf("a thermometer's page has %q:\n%s", unwanted, page.String())
+		}
 	}
 }

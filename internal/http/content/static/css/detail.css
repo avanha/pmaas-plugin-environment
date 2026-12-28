@@ -80,3 +80,67 @@
 .environment-detail .chart-table td.empty {
     color: #adb5bd;
 }
+
+.environment-detail .stat-note {
+    font-size: 0.8rem;
+    color: #6c757d;
+    margin-top: 0.3rem;
+}
+
+/* What the HVAC was doing, one stretch for each state, as wide as its time. The margins are those of the chart's axes, so that the
+   strip is under the plot. */
+.environment-detail .detail-strip {
+    margin: 0.2rem 64px 0;
+}
+
+.environment-detail .strip-bar {
+    display: flex;
+    height: 1.1rem;
+    background: #f1f3f5;
+}
+
+.environment-detail .strip-segment {
+    height: 100%;
+}
+
+.environment-detail .strip-segment.heating,
+.environment-detail .strip-key.heating {
+    background: #e8590c;
+}
+
+.environment-detail .strip-segment.cooling,
+.environment-detail .strip-key.cooling {
+    background: #1c7ed6;
+}
+
+.environment-detail .strip-segment.off,
+.environment-detail .strip-key.off {
+    background: #dee2e6;
+}
+
+.environment-detail .strip-segment.nodata,
+.environment-detail .strip-key.nodata {
+    background: #ffffff;
+    border-top: 1px dashed #adb5bd;
+    border-bottom: 1px dashed #adb5bd;
+    box-sizing: border-box;
+}
+
+.environment-detail .strip-legend {
+    margin: 0.3rem 64px 0;
+    font-size: 0.8rem;
+    color: #6c757d;
+}
+
+.environment-detail .strip-key {
+    display: inline-block;
+    width: 0.8rem;
+    height: 0.8rem;
+    margin: 0 0.2rem 0 0.8rem;
+    vertical-align: middle;
+    box-sizing: border-box;
+}
+
+.environment-detail .strip-legend .strip-key:first-child {
+    margin-left: 0;
+}

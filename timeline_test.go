@@ -1,0 +1,259 @@
+package environment
+
+import (
+	"context"
+	"errors"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/avanha/pmaas-spi"
+	"github.com/avanha/pmaas-spi/environment"
+	"github.com/avanha/pmaas-spi/tracking"
+)
+
+// historyRepo is a history repo with the answers to the questions a timeline asks.
+type historyRepo struct {
+	tracking.TrackableHistoryRepo
+
+	status       tracking.ResultOrError[tracking.Transitions]
+	connectivity tracking.ResultOrError[tracking.Transitions]
+	runs         tracking.ResultOrError[[]tracking.Run]
+	lastRecorded time.Time
+}
+
+func (r *historyRepo) Transitions(_ context.Context, query tracking.TransitionsQuery) tracking.ResultOrError[tracking.Transitions] {
+	if query.Field == "HvacStatus" {
+		return r.status
+	}
+
+	return r.connectivity
+}
+
+func (r *historyRepo) Runs(context.Context, time.Time, time.Time) tracking.ResultOrError[[]tracking.Run] {
+	return r.runs
+}
+
+func (r *historyRepo) SampleAsOf(context.Context, time.Time) tracking.ResultOrError[tracking.DataSample] {
+	if r.lastRecorded.IsZero() {
+		return tracking.ResultOrError[tracking.DataSample]{Error: tracking.ErrNoData}
+	}
+
+	return tracking.ResultOrError[tracking.DataSample]{Result: tracking.DataSample{LastUpdateTime: r.lastRecorded}}
+}
+
+func noRuns() tracking.ResultOrError[[]tracking.Run] { return tracking.ResultOrError[[]tracking.Run]{} }
+
+func noConnectivity() tracking.ResultOrError[tracking.Transitions] {
+	return tracking.ResultOrError[tracking.Transitions]{Error: tracking.ErrNoData}
+}
+
+func status(start any, items ...tracking.Transition) tracking.ResultOrError[tracking.Transitions] {
+	return tracking.ResultOrError[tracking.Transitions]{Result: tracking.Transitions{Start: start, Items: items}}
+}
+
+func at(minutes int) time.Time { return day.Add(time.Duration(minutes) * time.Minute) }
+
+func change(minutes int, value any) tracking.Transition {
+	return tracking.Transition{Time: at(minutes), Value: value}
+}
+
+func timelineOf(t *testing.T, repo *historyRepo, fromMinutes int, toMinutes int) []segment {
+	t.Helper()
+
+	segments, err := hvacTimeline(context.Background(), repo, climateRequest(at(fromMinutes), at(toMinutes), 100), at(10000))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return segments
+}
+
+func seg(from int, to int, state int) segment { return segment{at(from), at(to), state} }
+
+func equalSegments(a []segment, b []segment) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range a {
+		if !a[i].start.Equal(b[i].start) || !a[i].end.Equal(b[i].end) || a[i].state != b[i].state {
+			return false
+		}
+	}
+
+	return true
+}
+
+func TestHvacTimeline_FollowsTheStatusFromItsStartThroughItsChanges(t *testing.T) {
+	repo := &historyRepo{
+		status:       status("OFF", change(60, "HEATING"), change(90, "OFF"), change(150, "COOLING")),
+		connectivity: noConnectivity(), runs: noRuns(),
+	}
+
+	got := timelineOf(t, repo, 0, 200)
+	want := []segment{seg(0, 60, stateOff), seg(60, 90, stateHeating), seg(90, 150, stateOff), seg(150, 200, stateCooling)}
+
+	if !equalSegments(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestHvacTimeline_BeforeTheFirstKnownStatusIsNoData(t *testing.T) {
+	repo := &historyRepo{status: status(nil, change(60, "HEATING")), connectivity: noConnectivity(), runs: noRuns()}
+
+	if got, want := timelineOf(t, repo, 0, 100), []segment{seg(0, 60, stateNoData), seg(60, 100, stateHeating)}; !equalSegments(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestHvacTimeline_TheTimeTheServerWasNotRunningAndTheThermostatWasOfflineIsNoData(t *testing.T) {
+	repo := &historyRepo{
+		// Heating from the start to 120, off after.
+		status: status("HEATING", change(120, "OFF")),
+		// Offline from 100 to 110.
+		connectivity: status(float64(environment.ConnectivityOnline),
+			change(100, int64(environment.ConnectivityOffline)), change(110, int64(environment.ConnectivityOnline))),
+		// The server stopped cleanly at 30 and was back at 50; and ran from 50 to 80, crashed (the last thing recorded was at 70) and
+		// was back at 90, and has run since.
+		runs: tracking.ResultOrError[[]tracking.Run]{Result: []tracking.Run{
+			{Start: at(-60), Stop: at(30)}, {Start: at(50)}, {Start: at(90)},
+		}},
+		lastRecorded: at(70),
+	}
+
+	// Runs: the first clipped to 0 to 30, the second ended by the crash at 70, and the third from 90 to the end.
+	got := timelineOf(t, repo, 0, 200)
+	want := []segment{
+		seg(0, 30, stateHeating), seg(30, 50, stateNoData), seg(50, 70, stateHeating), seg(70, 90, stateNoData),
+		seg(90, 100, stateHeating), seg(100, 110, stateNoData), seg(110, 120, stateHeating), seg(120, 200, stateOff),
+	}
+
+	if !equalSegments(got, want) {
+		t.Errorf("got %v\nwant %v", got, want)
+	}
+}
+
+func TestHvacTimeline_ACrashThatLeftNothingRecordedLeavesTheRunNoTime(t *testing.T) {
+	repo := &historyRepo{
+		status: status("OFF"), connectivity: noConnectivity(),
+		runs: tracking.ResultOrError[[]tracking.Run]{Result: []tracking.Run{{Start: at(10)}, {Start: at(50)}}},
+	}
+
+	if got, want := timelineOf(t, repo, 0, 100), []segment{seg(0, 50, stateNoData), seg(50, 100, stateOff)}; !equalSegments(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestHvacTimeline_EndsAtNowForARangeThatEndsLater(t *testing.T) {
+	repo := &historyRepo{status: status("COOLING"), connectivity: noConnectivity(), runs: noRuns()}
+	segments, err := hvacTimeline(context.Background(), repo, climateRequest(at(0), at(500), 100), at(200))
+
+	if err != nil || !equalSegments(segments, []segment{seg(0, 200, stateCooling)}) {
+		t.Errorf("%v %v", err, segments)
+	}
+}
+
+func TestHvacTimeline_NoHistoryIsNothingAndAFailureOrTooManyChangesIsAnError(t *testing.T) {
+	none := &historyRepo{status: tracking.ResultOrError[tracking.Transitions]{Error: tracking.ErrNoData}}
+
+	if got, err := hvacTimeline(context.Background(), none, climateRequest(at(0), at(100), 100), at(1000)); err != nil || got != nil {
+		t.Errorf("%v %v", err, got)
+	}
+
+	if got, err := hvacTimeline(context.Background(), nil, climateRequest(at(0), at(100), 100), at(1000)); err != nil || got != nil {
+		t.Errorf("no repo: %v %v", err, got)
+	}
+
+	failed := &historyRepo{status: tracking.ResultOrError[tracking.Transitions]{Error: errors.New("down")}}
+
+	if _, err := hvacTimeline(context.Background(), failed, climateRequest(at(0), at(100), 100), at(1000)); err == nil {
+		t.Error("a failure is an error")
+	}
+
+	truncated := &historyRepo{status: tracking.ResultOrError[tracking.Transitions]{Result: tracking.Transitions{Truncated: true}}}
+
+	if _, err := hvacTimeline(context.Background(), truncated, climateRequest(at(0), at(100), 100), at(1000)); !errors.Is(err, spi.ErrDataBadRequest) {
+		t.Errorf("too many changes: %v", err)
+	}
+}
+
+func TestQueryRuntime_IsTheTimeInEachStateAndTheTimeObserved(t *testing.T) {
+	repo := &historyRepo{
+		status:       status("OFF", change(60, "HEATING"), change(90, "OFF"), change(120, "COOLING"), change(130, "OFF")),
+		connectivity: status(float64(environment.ConnectivityOnline), change(150, int64(environment.ConnectivityOffline))), runs: noRuns(),
+	}
+
+	response, err := queryRuntime(context.Background(), repo, climateRequest(at(0), at(200), 100), at(1000))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, want := range map[string]float64{
+		"heating_seconds": 30 * 60, "cooling_seconds": 10 * 60, "off_seconds": (60 + 30 + 20 + 0) * 60 * 1.0,
+		"observed_seconds": 150 * 60, "range_seconds": 200 * 60,
+	} {
+		if got := column(response, name); !near(got, want) {
+			t.Errorf("%s: got %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestQueryRuntime_NothingObservedIsNoDataAndAMissingRepoIsToo(t *testing.T) {
+	repo := &historyRepo{status: status(nil), connectivity: noConnectivity(), runs: noRuns()}
+
+	if response, err := queryRuntime(context.Background(), repo, climateRequest(at(0), at(200), 100), at(1000)); err != nil || len(response.Times) != 0 {
+		t.Errorf("a status that was never known: %v %+v", err, response)
+	}
+
+	if response, err := queryRuntime(context.Background(), nil, climateRequest(at(0), at(200), 100), at(1000)); err != nil || len(response.Times) != 0 {
+		t.Errorf("no repo: %v %+v", err, response)
+	}
+}
+
+func TestQueryState_IsARowForEachStretchWithItsEndAndAGapForNoData(t *testing.T) {
+	repo := &historyRepo{status: status(nil, change(60, "HEATING"), change(90, "COOLING")), connectivity: noConnectivity(), runs: noRuns()}
+
+	response, err := queryState(context.Background(), repo, climateRequest(at(0), at(100), 100), at(1000))
+
+	if err != nil || len(response.Times) != 3 || len(response.Columns) != 2 || response.Columns[0].Name != "state" || response.Columns[1].Name != "end" {
+		t.Fatalf("%v %+v", err, response)
+	}
+
+	states, ends := response.Columns[0].Values, response.Columns[1].Values
+
+	if response.Times[1] != epochSeconds(at(60)) || *ends[1] != epochSeconds(at(90)) || states[0] != nil || states[1] == nil ||
+		*states[1] != stateHeating || *states[2] != stateCooling || *ends[2] != epochSeconds(at(100)) {
+		t.Errorf("times %v, states %v, ends %v", response.Times, states, ends)
+	}
+
+	if math.IsNaN(response.Times[0]) {
+		t.Error("a time")
+	}
+}
+
+func TestOfflineSpansAndSubtract_AnUnknownConnectivityIsNotOfflineAndSpansAreCutExactly(t *testing.T) {
+	if got := offlineSpans(tracking.Transitions{}, at(0), at(100)); len(got) != 0 {
+		t.Errorf("unknown is not offline: %v", got)
+	}
+
+	offline := offlineSpans(status(int64(environment.ConnectivityOffline), change(30, int64(environment.ConnectivityOnline)), change(80, int64(environment.ConnectivityOffline))).Result, at(0), at(100))
+
+	if len(offline) != 2 || offline[0] != (span{at(0), at(30)}) || offline[1] != (span{at(80), at(100)}) {
+		t.Errorf("offline: %v", offline)
+	}
+
+	cut := subtractSpans([]span{{at(0), at(100)}}, []span{{at(10), at(20)}, {at(90), at(120)}})
+
+	if len(cut) != 2 || cut[0] != (span{at(0), at(10)}) || cut[1] != (span{at(20), at(90)}) {
+		t.Errorf("cut: %v", cut)
+	}
+}
+
+func TestHvacCode_OfflineOrUnknownStatusIsOff(t *testing.T) {
+	if hvacCode("HEATING") != 1 || hvacCode("COOLING") != 2 || hvacCode("OFF") != 0 || hvacCode("") != 0 {
+		t.Error("codes")
+	}
+}

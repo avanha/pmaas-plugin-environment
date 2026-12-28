@@ -89,9 +89,9 @@ func (h *Handler) Init(container spi.IPMAASContainer, entityStore common.EntityS
 		reflect.TypeFor[thermometer.Thermostat](), h.thermostatRendererFactory)
 	// The page of an entity: its card, and what is known of it beyond the card. The charts come to it from the data sources.
 	container.RegisterEntityDetailRenderer(
-		reflect.TypeFor[thermometer.WirelessThermometer](), h.detailRendererFactory(nil, true))
+		reflect.TypeFor[thermometer.WirelessThermometer](), h.detailRendererFactory(nil, true, false))
 	container.RegisterEntityDetailRenderer(
-		reflect.TypeFor[thermometer.Thermostat](), h.detailRendererFactory(h.thermostatRendererFactory, false))
+		reflect.TypeFor[thermometer.Thermostat](), h.detailRendererFactory(h.thermostatRendererFactory, false, true))
 }
 
 func (h *Handler) handleHttpListRequest(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +204,8 @@ func (h *Handler) thermostatRendererFactory() (spi.EntityRenderer, error) {
 // and above that the card of the entity, if the kind has one worth showing: the factory of its card renderer is given, and a nil
 // one means a page with no card, since the page shows everything on the card and more. The renderer is given a spi.EntityDetail.
 // withSignal is whether the entity is a battery powered radio sensor, which has a chart of its battery and signal strength.
-func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory, withSignal bool) spi.EntityRendererFactory {
+// thermostat is whether it is a thermostat, which has setpoints on its chart, and a strip and totals of its heating and cooling.
+func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory, withSignal bool, thermostat bool) spi.EntityRendererFactory {
 	return func() (spi.EntityRenderer, error) {
 		var card spi.EntityRenderer
 
@@ -249,7 +250,8 @@ func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory, w
 
 			if err := page.Instance.Execute(w, detailPage{
 				EntityId: detail.EntityId, Name: detail.Name, ClimatePath: spi.EntityDataPath(detail.EntityId, "climate"),
-				ClimateSeries: climateSeries, HasSignal: withSignal, SignalPath: spi.EntityDataPath(detail.EntityId, "signal"),
+				ClimateSeries: climateSeriesFor(thermostat), IsThermostat: thermostat,
+				StatePath: spi.EntityDataPath(detail.EntityId, "state"), RuntimePath: spi.EntityDataPath(detail.EntityId, "runtime"), HasSignal: withSignal, SignalPath: spi.EntityDataPath(detail.EntityId, "signal"),
 				SignalSeries: signalSeries, CurrentPath: spi.EntityDataPath(detail.EntityId, "current"),
 				PeriodPath: spi.EntityDataPath(detail.EntityId, "period"), DailyPath: spi.EntityDataPath(detail.EntityId, "daily"),
 				DailyColumns: dailyColumns, BatteryPath: spi.EntityDataPath(detail.EntityId, "battery"),
@@ -288,6 +290,12 @@ type detailPage struct {
 	SignalPath   string
 	SignalSeries string
 
+	// IsThermostat is whether the page is a thermostat's, which has its HVAC state, a strip of it, and the totals of its heating and
+	// cooling, from StatePath and RuntimePath.
+	IsThermostat bool
+	StatePath    string
+	RuntimePath  string
+
 	// The sources of the numbers on the page: the live state, the high, low and average of the chosen period, a row for each day of it,
 	// and, for a battery powered sensor, the battery's drain.
 	CurrentPath string
@@ -297,6 +305,21 @@ type detailPage struct {
 
 	// DailyColumns describes the table of days for the page's script, as JSON: the columns of the daily source to show, and how.
 	DailyColumns string
+}
+
+// thermostatClimateSeries is the climate of a thermostat: the setpoints are dashed step lines on the temperature's own scale, a heat
+// setpoint red and a cool setpoint teal, each holding its value until it changes.
+const thermostatClimateSeries = `[{"name":"temperature","label":"Temperature","color":"#1c7ed6","axis":"left","convert":"temperature"},` +
+	`{"name":"humidity","label":"Humidity","color":"#e8590c","axis":"right"},` +
+	`{"name":"heat_setpoint","label":"Heat setpoint","color":"#e03131","axis":"left","scale":"temperature","convert":"temperature","style":"step","dash":true},` +
+	`{"name":"cool_setpoint","label":"Cool setpoint","color":"#0c8599","axis":"left","scale":"temperature","convert":"temperature","style":"step","dash":true}]`
+
+func climateSeriesFor(thermostat bool) string {
+	if thermostat {
+		return thermostatClimateSeries
+	}
+
+	return climateSeries
 }
 
 // dailyColumns are the columns of the table of days: the day, then the lowest, average and highest of the temperature and of the

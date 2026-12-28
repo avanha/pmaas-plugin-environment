@@ -88,3 +88,12 @@ func TestThermostatDataToInsertArgs_AnUnknownStatusTimeIsNull(t *testing.T) {
 		t.Errorf("a status time that is unknown must be stored as NULL, got %v", args[8])
 	}
 }
+
+func TestThermostatDataToInsertArgs_ASetpointOfZeroIsNotKnownAndIsNull(t *testing.T) {
+	var sample any = ThermostatData{HvacStatus: "OFF", Mode: "HEATCOOL", HeatSetpoint: 0, CoolSetpoint: 24, LastUpdateTime: time.Now()}
+	args, _ := ThermostatDataToInsertArgs(&sample)
+
+	if args[5] != nil || args[6] != float32(24) {
+		t.Errorf("the heat setpoint is NULL and the cool setpoint is stored, got %v and %v", args[5], args[6])
+	}
+}

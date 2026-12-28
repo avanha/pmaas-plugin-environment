@@ -21,6 +21,10 @@ const (
 	PeriodSource = "period"
 	// DailySource is a row for each calendar day of the requested range: the high, low and average of each day.
 	DailySource = "daily"
+	// RuntimeSource is how long a thermostat heated and cooled in the requested range, and for how long it was observed.
+	RuntimeSource = "runtime"
+	// StateSource is what a thermostat's HVAC was doing in the requested range, as a row for each stretch of one state.
+	StateSource = "state"
 	// BatterySource is the battery level, when it was last renewed, and an estimate of how fast it is draining and when it will be empty.
 	BatterySource = "battery"
 )
@@ -135,6 +139,28 @@ func currentResponse(live thermometer.Live, at time.Time) spi.DataResponse {
 
 	if live.HasRSSI {
 		values = append(values, scalar{"rssi", "dBm", float64(live.RSSI)}, scalar{"rssi_time", "s", epochSeconds(live.RSSITime)})
+	}
+
+	if live.HasHvac {
+		values = append(values, scalar{"hvac_status", "", hvacCode(live.HvacStatus)})
+
+		if !live.HvacStatusSince.IsZero() {
+			values = append(values, scalar{"hvac_since", "s", epochSeconds(live.HvacStatusSince)})
+		}
+
+		if live.HasHeatSetpoint {
+			values = append(values, scalar{"heat_setpoint", "C", live.HeatSetpoint})
+		}
+
+		if live.HasCoolSetpoint {
+			values = append(values, scalar{"cool_setpoint", "C", live.CoolSetpoint})
+		}
+
+		values = append(values, scalar{"connectivity", "", float64(live.Connectivity)})
+
+		if !live.ConnectivitySince.IsZero() {
+			values = append(values, scalar{"connectivity_since", "s", epochSeconds(live.ConnectivitySince)})
+		}
 	}
 
 	return rowResponse(at, values)

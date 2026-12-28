@@ -413,7 +413,7 @@ func TestBatteryResponse_ALevelThatIsNotFallingAndAnEstimateBeyondTenYearsHaveNo
 	}
 }
 
-func TestDataSources_ThermostatsGetNoPeriodSignalOrBatterySourcesTheyCannotAnswer(t *testing.T) {
+func TestDataSources_ThermostatsHaveRuntimeAndStateButNoSignalOrBatteryAndWirelessHaveNeither(t *testing.T) {
 	container := &sourceRecorder{}
 	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
 	p.state.container = container
@@ -424,7 +424,7 @@ func TestDataSources_ThermostatsGetNoPeriodSignalOrBatterySourcesTheyCannotAnswe
 		t.Errorf("wireless thermometer: %v", container.sources[entities.WirelessThermometerType])
 	}
 
-	if !reflect.DeepEqual(container.sources[entities.ThermostatType], []string{ClimateSource, CurrentSource, DailySource, PeriodSource}) {
+	if !reflect.DeepEqual(container.sources[entities.ThermostatType], []string{ClimateSource, CurrentSource, DailySource, PeriodSource, RuntimeSource, StateSource}) {
 		t.Errorf("thermostat: %v", container.sources[entities.ThermostatType])
 	}
 }
@@ -477,5 +477,55 @@ func TestBatteryResponse_ASmallRiseIsAWobbleAndOnlyALargeOneIsARenewal(t *testin
 
 	if !near(column(response, "battery_renewed_time"), float64(at(20).Unix())) || !near(column(response, "battery_changes"), 3) {
 		t.Errorf("a rise of ten is a renewal: %+v", response.Columns)
+	}
+}
+
+func TestCurrentResponse_AThermostatHasWhatItIsDoingItsSetpointsAndItsConnection(t *testing.T) {
+	since := day.Add(-time.Hour)
+	live := thermometer.Live{
+		HasReading: true, ReadingTime: day, Temperature: 20, HasHvac: true, HvacStatus: "HEATING", HvacStatusSince: since,
+		HasHeatSetpoint: true, HeatSetpoint: 21, Connectivity: 1, ConnectivitySince: since.Add(-time.Hour),
+	}
+
+	response := currentResponse(live, day)
+
+	for name, want := range map[string]float64{
+		"hvac_status": 1, "hvac_since": float64(since.Unix()), "heat_setpoint": 21, "connectivity": 1, "connectivity_since": float64(since.Add(-time.Hour).Unix()),
+	} {
+		if got := column(response, name); !near(got, want) {
+			t.Errorf("%s: got %v, want %v", name, got, want)
+		}
+	}
+
+	if column(response, "cool_setpoint") != nil {
+		t.Error("a setpoint the mode does not use has no column")
+	}
+
+	// A thermometer is not a thermostat.
+	if column(currentResponse(thermometer.Live{HasReading: true, Temperature: 20}, day), "hvac_status") != nil {
+		t.Error("no HVAC")
+	}
+}
+
+func TestSeriesResponse_ASetpointOfZeroIsAGapAndASetpointNeverKnownHasNoColumn(t *testing.T) {
+	series := tracking.Series{Times: []time.Time{day, day.Add(time.Minute)}, Columns: []tracking.SeriesColumn{
+		{Values: []any{20.0, 21.0}}, {Values: []any{nil, nil}}, {Values: []any{0.0, 22.0}}, {Values: []any{0.0, 0.0}}}}
+
+	response := seriesResponse(series, thermostatSpecs)
+
+	var names []string
+
+	for _, c := range response.Columns {
+		names = append(names, c.Name)
+	}
+
+	if !reflect.DeepEqual(names, []string{"temperature", "heat_setpoint"}) {
+		t.Fatalf("columns %v", names)
+	}
+
+	heat := response.Columns[1].Values
+
+	if heat[0] != nil || heat[1] == nil || *heat[1] != 22 {
+		t.Errorf("the heat setpoint: %v", heat)
 	}
 }

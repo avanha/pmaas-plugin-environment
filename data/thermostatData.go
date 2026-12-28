@@ -54,11 +54,13 @@ func ThermostatDataToInsertArgs(anyData *any) ([]any, error) {
 	// A setpoint is meaningful whenever its mode is enabled, regardless of whether the system is
 	// actively running right now (HvacStatus) — a HEATCOOL-mode thermostat has both setpoints in effect
 	// simultaneously even while idle.
-	if sd.Mode == "HEAT" || sd.Mode == "HEATCOOL" {
+	// A setpoint of zero is one that is not known: the producer has not reported it (as after a restart, or in eco mode, when the
+	// device reports none), and no thermostat is set to freezing. Stored as zero it would be a change, and a false one.
+	if (sd.Mode == "HEAT" || sd.Mode == "HEATCOOL") && sd.HeatSetpoint != 0 {
 		heatSetpoint = sd.HeatSetpoint
 	}
 
-	if sd.Mode == "COOL" || sd.Mode == "HEATCOOL" {
+	if (sd.Mode == "COOL" || sd.Mode == "HEATCOOL") && sd.CoolSetpoint != 0 {
 		coolSetpoint = sd.CoolSetpoint
 	}
 

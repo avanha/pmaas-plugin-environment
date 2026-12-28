@@ -1,6 +1,7 @@
 package thermometer
 
 import (
+	"github.com/avanha/pmaas-plugin-environment/entities"
 	"math"
 	"testing"
 	"time"
@@ -72,6 +73,33 @@ func TestLive_ASensorWithNoHumidityHasNoHumidityAndNoBatteryUnlessItHasOne(t *te
 	live := wt.Live()
 
 	if !live.HasReading || live.HasHumidity || live.HasHumidityExtremes || live.HasBattery || live.HasRSSI {
+		t.Errorf("%+v", live)
+	}
+}
+
+func TestThermostatLive_HasTheStatusTheSetpointsOfTheModeAndTheConnection(t *testing.T) {
+	ts := CreateThermostat(2, "target", "Hall", entities.ThermostatType, tracking.Config{TrackingMode: tracking.ModePoll})
+	now := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	ts.applySensorData(spienvironment.SensorData{HasData: true, Temperature: 20, LastUpdateTime: now}, now)
+	ts.HvacStatus, ts.HvacStatusSince, ts.Mode = "HEATING", now.Add(-time.Hour), "HEAT"
+	ts.HeatSetpoint, ts.CoolSetpoint = 21, 24
+	ts.Connectivity, ts.OnlineSince = spienvironment.ConnectivityOnline, now.Add(-48*time.Hour)
+
+	live := ts.Live()
+
+	if !live.HasHvac || live.HvacStatus != "HEATING" || !live.HvacStatusSince.Equal(now.Add(-time.Hour)) ||
+		!live.HasHeatSetpoint || live.HeatSetpoint != 21 || live.HasCoolSetpoint ||
+		live.Connectivity != spienvironment.ConnectivityOnline || !live.ConnectivitySince.Equal(now.Add(-48*time.Hour)) {
+		t.Errorf("%+v", live)
+	}
+
+	// A setpoint of zero was never reported, and the mode that uses both has both.
+	ts.Mode, ts.HeatSetpoint = "HEATCOOL", 0
+	ts.Connectivity, ts.OfflineSince = spienvironment.ConnectivityOffline, now.Add(-time.Minute)
+
+	live = ts.Live()
+
+	if live.HasHeatSetpoint || !live.HasCoolSetpoint || live.CoolSetpoint != 24 || !live.ConnectivitySince.Equal(now.Add(-time.Minute)) {
 		t.Errorf("%+v", live)
 	}
 }

@@ -9,6 +9,12 @@
             <div class="stat-block"><span class="stat-label">Battery</span><span class="stat-value" data-stat="battery" data-format="percent"></span></div>
             <div class="stat-block"><span class="stat-label">Signal</span><span class="stat-value" data-stat="rssi" data-format="rssi"></span></div>
             {{end}}
+            {{if .IsThermostat}}
+            <div class="stat-block"><span class="stat-label">System</span><span class="stat-value"><span data-stat="hvac_status" data-format="hvac"></span> <span class="stat-time">since <span data-stat="hvac_since" data-format="datetime-ago"></span></span></span></div>
+            <div class="stat-block"><span class="stat-label">Heat setpoint</span><span class="stat-value" data-stat="heat_setpoint" data-format="temperature"></span></div>
+            <div class="stat-block"><span class="stat-label">Cool setpoint</span><span class="stat-value" data-stat="cool_setpoint" data-format="temperature"></span></div>
+            <div class="stat-block"><span class="stat-label">Connection</span><span class="stat-value"><span data-stat="connectivity" data-format="connectivity"></span> <span class="stat-time">since <span data-stat="connectivity_since" data-format="datetime-ago"></span></span></span></div>
+            {{end}}
             <div class="stat-block"><span class="stat-label">Last reading</span><span class="stat-value" data-stat="reading_time" data-format="datetime-ago"></span></div>
         </div>
         <h4 class="detail-subtitle">Today</h4>
@@ -24,6 +30,10 @@
     <div class="pmaas-chart-controls"></div>
     <h4 class="detail-subtitle">Temperature and humidity</h4>
     <div class="pmaas-chart" data-url="{{.ClimatePath | html}}" data-default-range="24h" data-series="{{.ClimateSeries | html}}"></div>
+    {{if .IsThermostat}}
+    <div class="pmaas-strip detail-strip" data-url="{{.StatePath | html}}"></div>
+    <div class="strip-legend"><span class="strip-key heating"></span> Heating <span class="strip-key cooling"></span> Cooling <span class="strip-key off"></span> Off <span class="strip-key nodata"></span> No data</div>
+    {{end}}
     {{if .HasSignal}}
     <h4 class="detail-subtitle">Battery and signal strength</h4>
     <div class="pmaas-chart" data-url="{{.SignalPath | html}}" data-default-range="24h" data-series="{{.SignalSeries | html}}"></div>
@@ -52,6 +62,19 @@
             <div class="stat-block"><span class="stat-label">Readings</span><span class="stat-value" data-stat="readings" data-format="count"></span></div>
         </div>
     </div>
+
+    {{if .IsThermostat}}
+    <h3 class="detail-title">Heating and cooling</h3>
+    <div class="pmaas-stats detail-runtime" data-url="{{.RuntimePath | html}}">
+        <div class="stat-row">
+            <div class="stat-block"><span class="stat-label">Heating</span><span class="stat-value" data-stat="heating_seconds" data-format="duration"></span></div>
+            <div class="stat-block"><span class="stat-label">Cooling</span><span class="stat-value" data-stat="cooling_seconds" data-format="duration"></span></div>
+            <div class="stat-block"><span class="stat-label">Off</span><span class="stat-value" data-stat="off_seconds" data-format="duration"></span></div>
+            <div class="stat-block"><span class="stat-label">Observed</span><span class="stat-value"><span data-stat="observed_seconds" data-format="duration"></span> <span class="stat-time">of <span data-stat="range_seconds" data-format="duration"></span></span></span></div>
+        </div>
+        <div class="stat-note">Time with no data, such as while the server was not running or the thermostat was offline, is left out.</div>
+    </div>
+    {{end}}
 
     <h3 class="detail-title">By day</h3>
     <div class="pmaas-table detail-daily" data-url="{{.DailyPath | html}}" data-columns="{{.DailyColumns | html}}"></div>

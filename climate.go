@@ -29,6 +29,8 @@ type seriesSpec struct {
 	// last is whether the field is stored when it changes, which a bucket can only answer with its last value: an average of it is
 	// not defined, and the history refuses to compute one.
 	last bool
+	// zeroIsGap is whether a value of zero is a gap: a setpoint of zero was never set, only not known.
+	zeroIsGap bool
 }
 
 var (
@@ -37,6 +39,15 @@ var (
 		{field: "Humidity", name: "humidity", unit: "%", optional: true},
 	}
 	// Battery is stored when it changes, so a bucket or row without one carries the last (see the history repo).
+	// thermostatSpecs add the setpoints to the climate. They are stored on change, so a bucket has its last value, and a mode that
+	// does not use one has none.
+	thermostatSpecs = []seriesSpec{
+		{field: "Temperature", name: "temperature", unit: "C"},
+		{field: "Humidity", name: "humidity", unit: "%", optional: true},
+		{field: "HeatSetpoint", name: "heat_setpoint", unit: "C", optional: true, last: true, zeroIsGap: true},
+		{field: "CoolSetpoint", name: "cool_setpoint", unit: "C", optional: true, last: true, zeroIsGap: true},
+	}
+
 	signalSpecs = []seriesSpec{
 		{field: "BatteryLevel", name: "battery", unit: "%", optional: true, last: true},
 		{field: "RSSI", name: "rssi", unit: "dBm", optional: true},
@@ -54,9 +65,8 @@ type historyHolder interface {
 
 // registerDataSources registers the data sources of the pages of this plugin's entities, which are registered by their type.
 func (p *plugin) registerDataSources() {
-	for _, entityType := range []reflect.Type{entities.WirelessThermometerType, entities.ThermostatType} {
-		p.state.container.RegisterEntityDataSource(entityType, ClimateSource, p.climateDataSource)
-	}
+	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, ClimateSource, p.climateDataSource)
+	p.state.container.RegisterEntityDataSource(entities.ThermostatType, ClimateSource, p.thermostatDataSource)
 
 	// A thermostat is not battery powered and has no radio signal to measure.
 	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, SignalSource, p.signalDataSource)
@@ -70,12 +80,21 @@ func (p *plugin) registerDataSources() {
 	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, PeriodSource, p.periodDataSource(true))
 	p.state.container.RegisterEntityDataSource(entities.ThermostatType, PeriodSource, p.periodDataSource(false))
 	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, BatterySource, p.batteryDataSource)
+
+	// What the HVAC of a thermostat has been doing.
+	p.state.container.RegisterEntityDataSource(entities.ThermostatType, RuntimeSource, p.runtimeDataSource)
+	p.state.container.RegisterEntityDataSource(entities.ThermostatType, StateSource, p.stateDataSource)
 }
 
 // climateDataSource starts the query for the temperature and humidity of an entity. It runs on the plugin goroutine, where it finds
 // the entity and its repo, and hands the query to a goroutine of its own, which the plugin waits for when it stops (see StartDataQuery).
 func (p *plugin) climateDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
 	return p.startSeriesQuery(entityId, request, climateSpecs)
+}
+
+// thermostatDataSource is the climate source of a thermostat: the climate, and the setpoints.
+func (p *plugin) thermostatDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	return p.startSeriesQuery(entityId, request, thermostatSpecs)
 }
 
 // signalDataSource starts the query for the battery level and signal strength of an entity, as climateDataSource does for its climate.
@@ -251,6 +270,18 @@ func seriesResponse(series tracking.Series, specs []seriesSpec) spi.DataResponse
 		}
 
 		values, hasValue := numbers(series.Columns[i].Values)
+
+		if spec.zeroIsGap {
+			hasValue = false
+
+			for j, value := range values {
+				if value == 0 {
+					values[j] = math.NaN()
+				} else if !math.IsNaN(value) {
+					hasValue = true
+				}
+			}
+		}
 
 		// A thermometer with no humidity sensor stores none, which would be a column of gaps.
 		if !hasValue && spec.optional {
