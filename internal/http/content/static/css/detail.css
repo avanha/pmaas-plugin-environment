@@ -125,15 +125,17 @@
 
 .environment-detail .strip-segment.off,
 .environment-detail .strip-key.off {
-    background: #dee2e6;
+    background: #ffffff;
+}
+
+/* White does not show against the page, so its key has an outline. */
+.environment-detail .strip-key.off {
+    border: 1px solid #adb5bd;
 }
 
 .environment-detail .strip-segment.nodata,
 .environment-detail .strip-key.nodata {
-    background: #ffffff;
-    border-top: 1px dashed #adb5bd;
-    border-bottom: 1px dashed #adb5bd;
-    box-sizing: border-box;
+    background: #adb5bd;
 }
 
 .environment-detail .strip-legend {
