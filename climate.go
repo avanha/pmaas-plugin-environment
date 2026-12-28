@@ -113,8 +113,17 @@ func (p *plugin) kindOf(pmaasEntityId string) entityKind {
 func (p *plugin) climateDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
 	switch p.kindOf(entityId) {
 	case kindThermostat:
-		// The climate, and the setpoints.
-		return p.startSeriesQuery(entityId, request, thermostatSpecs)
+		// The climate, and the setpoints. A thermostat that reports its changes writes a row only when something changes, so the buckets
+		// of a quiet stretch are empty and are filled in with the value it had (see carryAcrossQuietBuckets).
+		carry := p.isPushTracked(entityId)
+
+		return p.startQuery(entityId, request, func(ctx context.Context, repo tracking.TrackableHistoryRepo) (spi.DataResponse, error) {
+			if carry {
+				return querySeriesCarrying(ctx, repo, request, thermostatSpecs, time.Now())
+			}
+
+			return querySeries(ctx, repo, request, thermostatSpecs)
+		})
 	case kindWirelessThermometer:
 		return p.startSeriesQuery(entityId, request, climateSpecs)
 	default:
@@ -130,6 +139,20 @@ func (p *plugin) signalDataSource(entityId string, request spi.DataRequest) <-ch
 	}
 
 	return p.startSeriesQuery(entityId, request, signalSpecs)
+}
+
+// isPushTracked says whether the entity with the PMAAS id is tracked by its changes and not at an interval. It runs on the plugin
+// goroutine.
+func (p *plugin) isPushTracked(pmaasEntityId string) bool {
+	tracked, found := p.findEntity(pmaasEntityId)
+
+	if !found {
+		return false
+	}
+
+	configured, ok := tracked.(interface{ TrackingConfig() tracking.Config })
+
+	return ok && configured.TrackingConfig().TrackingMode == tracking.ModePush
 }
 
 func (p *plugin) startSeriesQuery(entityId string, request spi.DataRequest, specs []seriesSpec) <-chan spi.DataResult {
@@ -207,6 +230,15 @@ func queryClimate(ctx context.Context, repo tracking.TrackableHistoryRepo, reque
 // querySeries is queryClimate for any list of columns: the same raw query, and the same fall back to buckets.
 func querySeries(
 	ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, specs []seriesSpec) (spi.DataResponse, error) {
+	return querySeriesCarrying(ctx, repo, request, specs, time.Time{})
+}
+
+// querySeriesCarrying is querySeries for an entity that writes a row only when something changes: a bucket with no rows is not
+// a bucket with no data, so each is given the values the entity had (see carryAcrossQuietBuckets). now is the time to stop at, and
+// the zero time says not to carry.
+func querySeriesCarrying(
+	ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, specs []seriesSpec,
+	now time.Time) (spi.DataResponse, error) {
 	if repo == nil {
 		return spi.DataResponse{}, nil
 	}
@@ -219,6 +251,10 @@ func querySeries(
 	if err == nil && (series.Truncated || len(series.Times) >= request.MaxPoints) {
 		bucket := bucketFor(request)
 		series, err = rangeOf(ctx, repo, request, specs, bucket, tracking.AggregateAvg)
+
+		if err == nil && !now.IsZero() && !bucket.CalendarDay {
+			err = carryAcrossQuietBuckets(ctx, repo, &series, bucket.Width, request, now)
+		}
 	}
 
 	if errors.Is(err, tracking.ErrNoData) {
@@ -234,6 +270,89 @@ func querySeries(
 	}
 
 	return seriesResponse(series, specs), nil
+}
+
+// quietCarryLimit is how far past the last bucket with a row a value is carried. An entity that reports its changes can be quiet for
+// a while, but a long silence is as likely to be a connection that was lost without being noticed, such as an expired token, and is
+// left as a gap.
+const quietCarryLimit = 3 * time.Hour
+
+// carryAcrossQuietBuckets fills the buckets with no row at all with the last value of each column. An entity that is tracked by its
+// changes writes nothing while nothing changes, and what it last reported still holds (see 3.13 of the entity history spec). A bucket is
+// left a gap when the server was not running or the entity was offline for any of it, when it ends after now, when no value
+// came before it, and when the value is further back than quietCarryLimit.
+func carryAcrossQuietBuckets(
+	ctx context.Context, repo tracking.TrackableHistoryRepo, series *tracking.Series, width time.Duration, request spi.DataRequest,
+	now time.Time) error {
+	type fill struct {
+		bucket int
+		values []any // by column; nil where the column has nothing to carry
+	}
+
+	last := make([]any, len(series.Columns))
+	lastAt := make([]time.Time, len(series.Columns))
+	var fills []fill
+
+	for i, bucketStart := range series.Times {
+		quiet := true
+
+		for c, column := range series.Columns {
+			if i < len(column.Values) && column.Values[i] != nil {
+				quiet = false
+				last[c], lastAt[c] = column.Values[i], bucketStart
+			}
+		}
+
+		if !quiet {
+			continue
+		}
+
+		values := make([]any, len(series.Columns))
+		carries := false
+
+		for c, column := range series.Columns {
+			if i < len(column.Values) && last[c] != nil && bucketStart.Sub(lastAt[c]) <= quietCarryLimit {
+				values[c], carries = last[c], true
+			}
+		}
+
+		if carries {
+			fills = append(fills, fill{i, values})
+		}
+	}
+
+	if len(fills) == 0 {
+		return nil
+	}
+
+	observed, err := observedSpans(ctx, repo, request.From, minTime(request.To, now))
+
+	if err != nil {
+		return err
+	}
+
+	for _, f := range fills {
+		if !within(observed, series.Times[f.bucket], series.Times[f.bucket].Add(width)) {
+			continue
+		}
+
+		for c, value := range f.values {
+			series.Columns[c].Values[f.bucket] = value
+		}
+	}
+
+	return nil
+}
+
+// within says whether the stretch from start to end is inside one of the spans.
+func within(spans []span, start time.Time, end time.Time) bool {
+	for _, s := range spans {
+		if !start.Before(s.start) && !end.After(s.end) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func rangeOf(

@@ -586,3 +586,189 @@ func TestSignalDataSource_QueriesTheRepoOfTheWirelessThermometer(t *testing.T) {
 		t.Errorf("an entity this plugin does not host: %v", result.Err)
 	}
 }
+
+// quietRepo is a repo with the rows of a range, and the run record and connectivity that say when the entity was observed.
+type quietRepo struct {
+	rangeRepo
+
+	history historyRepo
+}
+
+func (r *quietRepo) Runs(ctx context.Context, from time.Time, to time.Time) tracking.ResultOrError[[]tracking.Run] {
+	return r.history.Runs(ctx, from, to)
+}
+
+func (r *quietRepo) Transitions(ctx context.Context, query tracking.TransitionsQuery) tracking.ResultOrError[tracking.Transitions] {
+	return r.history.Transitions(ctx, query)
+}
+
+func (r *quietRepo) SampleAsOf(ctx context.Context, at time.Time) tracking.ResultOrError[tracking.DataSample] {
+	return r.history.SampleAsOf(ctx, at)
+}
+
+// quietSeries is a bucketed result, a bucket every 15 minutes from the start of the day, with the values given for the temperature
+// and humidity. A day at 100 points is 15 minutes a point.
+func quietClimate(t *testing.T, temperature []any, humidity []any, history historyRepo, now time.Time) spi.DataResponse {
+	t.Helper()
+
+	times := make([]time.Time, len(temperature))
+
+	for i := range times {
+		times[i] = at(15 * i)
+	}
+
+	repo := &quietRepo{history: history}
+	repo.rangeFn = func(_ context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		if query.Bucket.IsZero() {
+			return tracking.ResultOrError[tracking.Series]{Result: seriesOf(nil, nil, nil, true)}
+		}
+
+		return tracking.ResultOrError[tracking.Series]{Result: seriesOf(times, temperature, humidity, false)}
+	}
+
+	response, err := querySeriesCarrying(context.Background(), repo, climateRequest(at(0), at(24*60), 100), climateSpecs, now)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(repo.queries) != 2 || repo.queries[1].Bucket.Width != 15*time.Minute {
+		t.Fatalf("the raw query, then one by 15 minutes: %+v", repo.queries)
+	}
+
+	return response
+}
+
+func valuesOf(column spi.DataColumn) []any {
+	values := make([]any, len(column.Values))
+
+	for i, v := range column.Values {
+		if v != nil {
+			values[i] = *v
+		}
+	}
+
+	return values
+}
+
+func quietHistory() historyRepo {
+	return historyRepo{connectivity: noConnectivity(), runs: noRuns()}
+}
+
+func TestQuerySeriesCarrying_ABucketWithNoRowKeepsTheValueTheEntityLastHad(t *testing.T) {
+	response := quietClimate(t,
+		[]any{nil, 20.0, nil, nil, 21.0, nil},
+		[]any{nil, 50.0, nil, nil, nil, nil},
+		quietHistory(), at(10000))
+
+	if got, want := valuesOf(response.Columns[0]), []any{nil, 20.0, 20.0, 20.0, 21.0, 21.0}; !reflect.DeepEqual(got, want) {
+		t.Errorf("temperature: nothing before the first row, then the last value: %v", got)
+	}
+
+	if got, want := valuesOf(response.Columns[1]), []any{nil, 50.0, 50.0, 50.0, nil, 50.0}; !reflect.DeepEqual(got, want) {
+		t.Errorf("humidity: carried, except in the bucket that has a row with no humidity in it: %v", got)
+	}
+}
+
+func TestQuerySeriesCarrying_ABucketWithARowIsLeftAsItIsEvenWhereAColumnHasNoValue(t *testing.T) {
+	response := quietClimate(t,
+		[]any{20.0, 21.0, nil},
+		[]any{50.0, nil, nil},
+		quietHistory(), at(10000))
+
+	if got, want := valuesOf(response.Columns[1]), []any{50.0, nil, 50.0}; !reflect.DeepEqual(got, want) {
+		t.Errorf("a row without humidity is a gap in humidity, and only a bucket with no row at all is carried: %v", got)
+	}
+}
+
+func TestQuerySeriesCarrying_ALongSilenceIsAGapAndNotAFlatLine(t *testing.T) {
+	// A row in the first bucket and then nothing for five hours, as when the token that the data comes in on has expired.
+	temperature := make([]any, 20)
+	temperature[0] = 20.0
+
+	response := quietClimate(t, temperature, make([]any, 20), quietHistory(), at(10000))
+	values := valuesOf(response.Columns[0])
+	limit := int(quietCarryLimit / (15 * time.Minute))
+
+	for i, value := range values {
+		if (i <= limit) != (value != nil) {
+			t.Fatalf("carried up to the limit and no further, bucket %d of %d: %v", i, limit, values)
+		}
+	}
+}
+
+func TestQuerySeriesCarrying_ABucketWhereTheServerWasNotRunningIsAGap(t *testing.T) {
+	history := quietHistory()
+	history.runs = tracking.ResultOrError[[]tracking.Run]{Result: []tracking.Run{
+		{Start: at(0), Stop: at(30)},
+		{Start: at(200), Stop: at(10000)},
+	}}
+
+	response := quietClimate(t, []any{20.0, nil, nil, nil, nil, nil}, make([]any, 6), history, at(10000))
+
+	if got, want := valuesOf(response.Columns[0]), []any{20.0, 20.0, nil, nil, nil, nil}; !reflect.DeepEqual(got, want) {
+		t.Errorf("carried while the server ran, and not after it stopped at minute 30: %v", got)
+	}
+}
+
+func TestQuerySeriesCarrying_TheBucketThatIsNotOverYetIsNotCarried(t *testing.T) {
+	// It is minute 40, so the bucket from 30 to 45 is not complete, and nor is the one after it.
+	response := quietClimate(t, []any{20.0, nil, nil, nil}, make([]any, 4), quietHistory(), at(40))
+
+	if got, want := valuesOf(response.Columns[0]), []any{20.0, 20.0, nil, nil}; !reflect.DeepEqual(got, want) {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestQuerySeriesCarrying_WithoutANowItLeavesTheGapsAsTheyAre(t *testing.T) {
+	repo := &rangeRepo{rangeFn: func(_ context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		if query.Bucket.IsZero() {
+			return tracking.ResultOrError[tracking.Series]{Result: seriesOf(nil, nil, nil, true)}
+		}
+
+		return tracking.ResultOrError[tracking.Series]{Result: seriesOf([]time.Time{at(0), at(15), at(30)}, []any{20.0, nil, nil}, make([]any, 3), false)}
+	}}
+
+	response, err := querySeries(context.Background(), repo, climateRequest(at(0), at(24*60), 100), climateSpecs)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := valuesOf(response.Columns[0]), []any{20.0, nil, nil}; !reflect.DeepEqual(got, want) {
+		t.Errorf("an entity that is polled has a gap where nothing was recorded: %v", got)
+	}
+}
+
+// pushConfigured is an entity with the tracking mode given.
+type pushConfigured struct{ mode int }
+
+func (p pushConfigured) TrackingConfig() tracking.Config {
+	return tracking.Config{TrackingMode: p.mode}
+}
+func (p pushConfigured) GetPmaasEntityId() string { return "environment_push" }
+func (p pushConfigured) GetState() any            { return nil }
+func (p pushConfigured) CloseStubIfPresent()      {}
+
+func (p pushConfigured) ProcessNewState(any, func(string, any)) error { return nil }
+
+func (p pushConfigured) PortableState() (kind string, name string, state any) { return "", "", nil }
+
+func TestIsPushTracked_OnlyAnEntityTrackedByItsChangesCarriesItsQuietBuckets(t *testing.T) {
+	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
+	p.state.entities = map[string]common.IStateTracker{"push": pushConfigured{tracking.ModePush}}
+
+	if !p.isPushTracked("environment_push") {
+		t.Error("an entity tracked by its changes")
+	}
+
+	p.state.entities = map[string]common.IStateTracker{"poll": pushConfigured{tracking.ModePoll}}
+
+	if p.isPushTracked("environment_push") {
+		t.Error("an entity that is polled has rows at an interval, and a gap is a gap")
+	}
+
+	if p.isPushTracked("environment_nobody") {
+		t.Error("an entity that is not hosted")
+	}
+}
