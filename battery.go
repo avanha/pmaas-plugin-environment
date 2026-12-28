@@ -40,6 +40,12 @@ const (
 	batteryOffCurveSlack  = 30.0
 )
 
+// The reasons there is no estimate of the time left, the value of the battery_no_estimate column. The page words them.
+const (
+	noEstimateOffCurve  = 1
+	noEstimateNoHistory = 2
+)
+
 // curvePoint is what the batteries that have been used up say about a level: how many days it takes a battery to reach it, and how
 // many it has left once it does.
 type curvePoint struct {
@@ -116,7 +122,7 @@ func queryBattery(ctx context.Context, repo tracking.TrackableHistoryRepo, reque
 			return spi.DataResponse{}
 		}
 
-		return rowResponse(now, []scalar{{"battery_level", "%", current}})
+		return rowResponse(now, []scalar{{"battery_level", "%", current}, {"battery_no_estimate", "", noEstimateNoHistory}})
 	}
 
 	series := result.Result
@@ -196,7 +202,7 @@ func batteryResponse(points []batteryPoint, now time.Time) spi.DataResponse {
 		age := latest.at.Sub(points[segment].at).Hours() / 24
 
 		if age > here.elapsed*batteryOffCurveFactor+batteryOffCurveSlack {
-			return rowResponse(now, append(values, scalar{"battery_off_curve", "", 1}))
+			return rowResponse(now, append(values, scalar{"battery_no_estimate", "", noEstimateOffCurve}))
 		}
 	}
 

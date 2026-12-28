@@ -165,7 +165,7 @@ func TestQueryBattery_ABatteryNearTheEndOfItsLifeHasTheDaysLeftOfTheCurveAndTheR
 		t.Errorf("drain: %v", drain)
 	}
 
-	if _, off := values["battery_off_curve"]; off {
+	if _, none := values["battery_no_estimate"]; none {
 		t.Error("a battery that is as old as the curve says is on it")
 	}
 }
@@ -228,7 +228,7 @@ func TestQueryBattery_ABatteryThatDrainsFarMoreSlowlyThanTheCurveHasNoDaysLeft(t
 
 	values := queryBatteryOf(t, repo, now)
 
-	if values["battery_level"] != 99 || values["battery_off_curve"] != 1 {
+	if values["battery_level"] != 99 || values["battery_no_estimate"] != noEstimateOffCurve {
 		t.Errorf("the level, and that it is off the curve: %v", values)
 	}
 
@@ -244,7 +244,7 @@ func TestQueryBattery_ABatteryThatDrainsFasterThanTheCurveIsStillOnIt(t *testing
 
 	values := queryBatteryOf(t, repo, now)
 
-	if _, off := values["battery_off_curve"]; off {
+	if _, none := values["battery_no_estimate"]; none {
 		t.Errorf("faster is not off the curve: %v", values)
 	}
 
@@ -264,7 +264,7 @@ func TestQueryBattery_ABatteryOlderThanTheHistoryHasNoRenewalAndIsNotCheckedAgai
 		t.Errorf("no renewal in the history: %v", values)
 	}
 
-	if _, off := values["battery_off_curve"]; off || values["battery_days_left"] != 34 {
+	if _, none := values["battery_no_estimate"]; none || values["battery_days_left"] != 34 {
 		t.Errorf("days left by the curve: %v", values)
 	}
 }
@@ -306,8 +306,8 @@ func TestQueryBattery_TheLevelIsThatOfTheNewestSampleAndNoHistoryOrATruncatedAns
 	} {
 		values := queryBatteryOf(t, repo, now)
 
-		if len(values) != 1 || values["battery_level"] != 96 {
-			t.Errorf("%s: the level and nothing else: %v", name, values)
+		if len(values) != 2 || values["battery_level"] != 96 || values["battery_no_estimate"] != noEstimateNoHistory {
+			t.Errorf("%s: the level, and that there is no history to estimate from: %v", name, values)
 		}
 	}
 

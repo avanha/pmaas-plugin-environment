@@ -90,7 +90,7 @@
             <div class="stat-block"><span class="stat-label">Last renewed</span><span class="stat-value" data-stat="battery_renewed_time" data-format="datetime-ago"></span></div>
             <div class="stat-block"><span class="stat-label">Drain, estimated</span><span class="stat-value" data-stat="battery_drain_per_day" data-format="per-month"></span></div>
             <div class="stat-block"><span class="stat-label">Time left, estimated</span><span class="stat-value" data-stat="battery_days_left" data-format="days"></span></div>
-            <div class="stat-block"><span class="stat-label">Time left</span><span class="stat-value" data-stat="battery_off_curve" data-format="off-curve"></span></div>
+            <div class="stat-block"><span class="stat-label">Time left</span><span class="stat-value" data-stat="battery_no_estimate" data-format="no-estimate"></span></div>
         </div>
     </div>
     {{end}}
