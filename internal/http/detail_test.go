@@ -399,7 +399,7 @@ func TestDetailPage_AThermostatHasSetpointsOnItsChartAStripAndTheTotalsOfItsHeat
 	}
 }
 
-func TestDailyChart_ATemperatureAndHumidityBarWithAnAverageAndForAThermostatTheTimeHeatingAndCooling(t *testing.T) {
+func TestDailyChart_AThermostatHasTheShareOfTheDayItHeatedAndCooledAndAThermometerItsTemperatureAndHumidity(t *testing.T) {
 	type series struct {
 		Name, Style, Low, Axis, Scale, Convert string
 		Slot, Slots                            int
@@ -433,10 +433,10 @@ func TestDailyChart_ATemperatureAndHumidityBarWithAnAverageAndForAThermostatTheT
 
 	thermostat := read(true)
 
-	if len(thermostat) != 8 || thermostat[6].Name != "heating_pct" || thermostat[6].Slot != 2 || thermostat[6].Style != "bars" ||
-		thermostat[6].Scale != "percent" || thermostat[6].Note == nil || thermostat[6].Note.Column != "heating_seconds" ||
-		thermostat[7].Name != "cooling_pct" || thermostat[7].Slot != 3 || thermostat[7].Note.Column != "cooling_seconds" || thermostat[7].Slots != 4 {
-		t.Errorf("a thermostat also has the heating and the cooling: %+v", thermostat)
+	if len(thermostat) != 2 || thermostat[0].Name != "heating_pct" || thermostat[0].Slot != 0 || thermostat[0].Style != "bars" ||
+		thermostat[0].Scale != "percent" || thermostat[0].Axis != "left" || thermostat[0].Note == nil || thermostat[0].Note.Column != "heating_seconds" ||
+		thermostat[1].Name != "cooling_pct" || thermostat[1].Slot != 1 || thermostat[1].Slots != 2 || thermostat[1].Note.Column != "cooling_seconds" {
+		t.Errorf("a thermostat has only the share of the day it heated and cooled: %+v", thermostat)
 	}
 
 	if !strings.Contains(dailyColumnsFor(true), `"heating_seconds"`) || strings.Contains(dailyColumnsFor(false), "heating") {

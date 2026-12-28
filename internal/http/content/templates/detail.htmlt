@@ -86,7 +86,7 @@
         </div>
         <div data-view="long">
             <div class="pmaas-chart" data-url="{{.DailyPath | html}}" data-default-range="24h" data-fit-axes="true" data-day-bars="true" data-series="{{.DailySeries | html}}"></div>
-            <div class="chart-legend"><span class="legend-box" style="background: #1c7ed6"></span>Temperature <span class="legend-box" style="background: #e8590c"></span>Humidity {{if .IsThermostat}}<span class="legend-box" style="background: #e03131"></span>Heating <span class="legend-box" style="background: #0c8599"></span>Cooling {{end}}<span class="legend-note">Temperature and humidity are from the lowest to the highest of the day, with a mark at the average. {{if .IsThermostat}}Heating and cooling are a share of the whole day.{{end}}</span></div>
+            <div class="chart-legend">{{if .IsThermostat}}<span class="legend-box" style="background: #e03131"></span>Heating <span class="legend-box" style="background: #0c8599"></span>Cooling <span class="legend-note">The share of each day that it was heating and cooling. Time when the thermostat was offline or not known is left out.</span>{{else}}<span class="legend-box" style="background: #1c7ed6"></span>Temperature <span class="legend-box" style="background: #e8590c"></span>Humidity <span class="legend-note">From the lowest to the highest of the day, with a mark at the average.</span>{{end}}</div>
         </div>
     </div>
 

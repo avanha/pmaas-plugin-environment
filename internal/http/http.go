@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/avanha/pmaas-plugin-environment/internal/common"
@@ -346,32 +345,22 @@ func dailyColumnsFor(thermostat bool) string {
 	return columns + `]`
 }
 
-// dailySeriesFor is the chart of days, which has the bars of each day side by side: the temperature and the humidity, each a bar from
-// its lowest to its highest with a tick at its average, and for a thermostat the time it heated and cooled as a share of the day, so
-// that the same height is the same time on every day, even on today, which is not over. The temperature is on the left axis, and the
-// rest, which are all percents, share the right one. The lowest values are hidden series: they are the bottoms of the bars, which are
-// the highest values, and the tooltip has them.
+// dailySeriesFor is the chart of days. For a thermostat it is the share of each day that it heated and that it cooled, two bars a day
+// from zero on one axis, so that the same height is the same time on every day, even on today, which is not over (the temperature
+// and the humidity are on the chart above, and in the table). The tooltip has the time as well. For a thermometer, which has no
+// HVAC, it is the temperature and the humidity, each a bar from its lowest to its highest with a tick at its average, with the
+// temperature on the left axis and the humidity on the right. The lowest values are hidden series: they are the bottoms of the
+// bars, which are the highest values, and the tooltip has them.
 func dailySeriesFor(thermostat bool) string {
-	slots := 2
-
 	if thermostat {
-		slots = 4
+		return `[{"name":"heating_pct","label":"Heating","color":"#e03131","axis":"left","scale":"percent","style":"bars","slot":0,"slots":2,` +
+			`"note":{"column":"heating_seconds","format":"duration"}},` +
+			`{"name":"cooling_pct","label":"Cooling","color":"#0c8599","axis":"left","scale":"percent","style":"bars","slot":1,"slots":2,` +
+			`"note":{"column":"cooling_seconds","format":"duration"}}]`
 	}
 
-	series := []string{
-		dailyRange("temperature", "Temperature", "#1c7ed6", "left", "temperature", 0, slots, true),
-		dailyRange("humidity", "Humidity", "#e8590c", "right", "percent", 1, slots, false),
-	}
-
-	if thermostat {
-		series = append(series,
-			`{"name":"heating_pct","label":"Heating","color":"#e03131","axis":"right","scale":"percent","style":"bars","slot":2,"slots":4,`+
-				`"note":{"column":"heating_seconds","format":"duration"}}`,
-			`{"name":"cooling_pct","label":"Cooling","color":"#0c8599","axis":"right","scale":"percent","style":"bars","slot":3,"slots":4,`+
-				`"note":{"column":"cooling_seconds","format":"duration"}}`)
-	}
-
-	return "[" + strings.Join(series, ",") + "]"
+	return "[" + dailyRange("temperature", "Temperature", "#1c7ed6", "left", "temperature", 0, 2, true) + "," +
+		dailyRange("humidity", "Humidity", "#e8590c", "right", "percent", 1, 2, false) + "]"
 }
 
 // dailyRange is the three series of a bar from the lowest to the highest value of a day with a tick at its average.
