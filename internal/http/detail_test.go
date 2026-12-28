@@ -185,7 +185,7 @@ func TestDetailPage_HasTheLivePanelThePeriodThePanelsOfTheDaysAndTheBatteryWhere
 		`class="pmaas-stats detail-period" data-url="` + path + `period"`,
 		`class="pmaas-table detail-daily" data-url="` + path + `daily"`,
 		`class="pmaas-stats detail-battery" data-url="` + path + `battery" data-refresh="3600"`,
-		`data-stat="dew_point"`, `data-stat="battery"`, `data-stat="rssi_min"`, `data-stat="battery_days_left"`,
+		`data-stat="dew_point"`, `data-stat="battery"`, `data-stat="rssi_min"`, `data-stat="battery_days_left"`, `data-stat="battery_off_curve"`,
 	} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("the page does not have %q:\n%s", want, page.String())
