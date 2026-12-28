@@ -203,7 +203,7 @@ func TestDetailPage_HasTheLivePanelThePeriodThePanelsOfTheDaysAndTheBatteryWhere
 		t.Errorf("the table's columns: %v %q", err, attribute)
 	}
 
-	thermostat, err := h.detailRendererFactory(h.thermostatRendererFactory, false, true)()
+	thermostat, err := h.detailRendererFactory(nil, false, true)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +314,7 @@ func TestDetailPage_OnlyAWirelessThermometerHasTheBatteryAndSignalChart(t *testi
 		t.Errorf("the signal chart's series: %v %q", err, attribute)
 	}
 
-	thermostat, err := h.detailRendererFactory(h.thermostatRendererFactory, false, true)()
+	thermostat, err := h.detailRendererFactory(nil, false, true)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +336,7 @@ func TestDetailPage_AThermostatHasSetpointsOnItsChartAStripAndTheTotalsOfItsHeat
 	h := newTestHandler()
 	path := "/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source="
 
-	renderer, err := h.detailRendererFactory(h.thermostatRendererFactory, false, true)()
+	renderer, err := h.detailRendererFactory(nil, false, true)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -345,6 +345,10 @@ func TestDetailPage_AThermostatHasSetpointsOnItsChartAStripAndTheTotalsOfItsHeat
 	var page strings.Builder
 
 	mustRender(t, renderer, &page, spi.EntityDetail{EntityId: slashedId, Name: "Hall", Value: &thermometer.Thermostat{}})
+
+	if strings.Contains(page.String(), "detail-card") || strings.Contains(page.String(), "entity-environment") {
+		t.Errorf("the page of a thermostat has no card, which it shows everything of and more:\n%s", page.String())
+	}
 
 	for _, want := range []string{
 		`class="pmaas-strip detail-strip" data-url="` + path + `state"`,

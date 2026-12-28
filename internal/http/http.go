@@ -87,11 +87,12 @@ func (h *Handler) Init(container spi.IPMAASContainer, entityStore common.EntityS
 		reflect.TypeFor[thermometer.WirelessThermometer](), h.wirelessThermometerRendererFactory)
 	container.RegisterEntityRenderer(
 		reflect.TypeFor[thermometer.Thermostat](), h.thermostatRendererFactory)
-	// The page of an entity: its card, and what is known of it beyond the card. The charts come to it from the data sources.
+	// The page of an entity: everything the card shows and more, so it has no card. The charts and numbers come to it from the data
+	// sources.
 	container.RegisterEntityDetailRenderer(
 		reflect.TypeFor[thermometer.WirelessThermometer](), h.detailRendererFactory(nil, true, false))
 	container.RegisterEntityDetailRenderer(
-		reflect.TypeFor[thermometer.Thermostat](), h.detailRendererFactory(h.thermostatRendererFactory, false, true))
+		reflect.TypeFor[thermometer.Thermostat](), h.detailRendererFactory(nil, false, true))
 }
 
 func (h *Handler) handleHttpListRequest(w http.ResponseWriter, r *http.Request) {
