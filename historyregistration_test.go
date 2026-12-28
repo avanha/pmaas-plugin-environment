@@ -191,6 +191,10 @@ func TestRegistration_AProducerThatReportsByPushHasItsEntityTrackedByPush(t *tes
 		t.Errorf("a producer that pushes is tracked by push, with no poll interval: %+v", config)
 	}
 
+	if config.CarryForwardLimit != 75*time.Minute {
+		t.Errorf("rows come when something changes, so a value is carried a little past the hourly poll: %v", config.CarryForwardLimit)
+	}
+
 	if config.Name != "Thermostat_Hall" || config.Schema.InsertArgFactoryFn == nil || config.Schema.RestoreFn == nil {
 		t.Errorf("the rest of the config is the same as for a polled entity: %+v", config)
 	}
@@ -216,6 +220,10 @@ func TestRegistration_AProducerWithNoHintOrAPollHintIsPolled(t *testing.T) {
 
 		if config.TrackingMode != tracking.ModePoll || config.PollIntervalSeconds != 300 {
 			t.Errorf("%s: expected polling every 300 seconds, got %+v", name, config)
+		}
+
+		if config.CarryForwardLimit != 0 {
+			t.Errorf("a polled entity has a row at every poll, so an empty bucket is empty: %v", config.CarryForwardLimit)
 		}
 	}
 }

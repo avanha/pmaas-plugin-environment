@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/avanha/pmaas-common/mailbox"
 	"github.com/avanha/pmaas-common/net/discovery"
@@ -486,6 +487,13 @@ func (p *plugin) expectsHistory(trackingConfig tracking.Config) bool {
 	return trackingConfig.TrackingMode != 0 && p.state.container.HistoryProviderDeclared()
 }
 
+// pushCarryForwardLimit is how long what an entity that reports its changes last reported is carried forward in a chart: it writes no row
+// while nothing changes, so a chart with buckets finer than that shows the value it had and not a gap. The Nest plugin, which is the
+// producer that pushes, also polls its devices once an hour, so a row comes at least that often while the connection works; the rest
+// is slack for a poll that is late. Silence for longer than this is a gap, such as an expired token (see 3.11 and 3.13 of the entity
+// history spec).
+const pushCarryForwardLimit = 75 * time.Minute
+
 // buildTrackingConfig builds the tracking.Config shared by every re-hosted entity kind: unnamed
 // devices aren't tracked at all, everything else is tracked under a name prefixed by the entity kind: by polling its
 // own stub every 5 minutes, or by push (sampled when it signals a change) if the producer reports that way.
@@ -513,6 +521,7 @@ func buildTrackingConfig(
 		// Sampled when the entity says it changed, not at an interval.
 		config.TrackingMode = tracking.ModePush
 		config.PollIntervalSeconds = 0
+		config.CarryForwardLimit = pushCarryForwardLimit
 	}
 
 	return config
