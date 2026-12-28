@@ -37,6 +37,9 @@ const (
 	// enough, that the slope is more than a guess.
 	batteryMinSpan    = 7 * 24 * time.Hour
 	batteryMinChanges = 3
+	// batteryRenewalRise is how far the level must rise at once to count as a new battery. A smaller rise is a battery that wobbles
+	// before it settles lower, which says nothing about its drain except that it is noisy.
+	batteryRenewalRise = 10
 	// batteryMaxEstimate is the longest estimate worth giving, which at this point is more a statement that it is not draining.
 	batteryMaxEstimate = 3650
 )
@@ -393,7 +396,7 @@ type batteryPoint struct {
 }
 
 // queryBattery reads how the battery level has changed lately, for its level, for when it was last renewed, and for an estimate of its
-// drain: the slope of a straight line through the levels since the last time the level went up (a new battery, or a recharge). An
+// drain: the slope of a straight line through the levels since the last time the level rose by ten points or more (a new battery, or a recharge). An
 // estimate needs a week of that and three changes, and none is made for a level that is not falling.
 func queryBattery(ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest) (spi.DataResponse, error) {
 	if repo == nil {
@@ -441,11 +444,12 @@ func batteryResponse(points []batteryPoint, now time.Time) spi.DataResponse {
 	latest := points[len(points)-1]
 	values := []scalar{{"battery_level", "%", latest.level}}
 
-	// The level goes up when the battery is renewed, and what came before says nothing about this battery.
+	// The level jumps up when the battery is renewed, and what came before says nothing about this battery. A small rise is a wobble,
+	// and stays in the line the drain is found from.
 	segment := 0
 
 	for i := 1; i < len(points); i++ {
-		if points[i].level > points[i-1].level {
+		if points[i].level-points[i-1].level >= batteryRenewalRise {
 			segment = i
 		}
 	}

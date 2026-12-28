@@ -458,3 +458,24 @@ func TestQuerySeries_ABucketedSignalQueryAsksForTheLastBatteryLevelAndTheAverage
 		t.Errorf("a field stored on change can only be asked for its last value: %+v", bucketed.Fields)
 	}
 }
+
+func TestBatteryResponse_ASmallRiseIsAWobbleAndOnlyALargeOneIsARenewal(t *testing.T) {
+	start := day
+	at := func(days int) time.Time { return start.Add(time.Duration(days) * 24 * time.Hour) }
+
+	// 90, up to 92, then down: nothing was renewed, and the whole line is the drain.
+	wobble := []batteryPoint{{at(0), 90}, {at(10), 88}, {at(20), 92}, {at(30), 86}, {at(40), 84}}
+	response := batteryResponse(wobble, at(41))
+
+	if column(response, "battery_renewed_time") != nil || column(response, "battery_drain_per_day") == nil || !near(column(response, "battery_changes"), 4) {
+		t.Errorf("a rise of four is a wobble: %+v", response.Columns)
+	}
+
+	// A rise of exactly ten is a new battery, and only what came after it counts.
+	renewed := []batteryPoint{{at(0), 50}, {at(10), 40}, {at(20), 50}, {at(30), 49}, {at(40), 48}, {at(50), 47}}
+	response = batteryResponse(renewed, at(51))
+
+	if !near(column(response, "battery_renewed_time"), float64(at(20).Unix())) || !near(column(response, "battery_changes"), 3) {
+		t.Errorf("a rise of ten is a renewal: %+v", response.Columns)
+	}
+}
