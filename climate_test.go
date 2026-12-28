@@ -14,6 +14,7 @@ import (
 	"github.com/avanha/pmaas-plugin-environment/internal/common"
 	"github.com/avanha/pmaas-plugin-environment/internal/thermometer"
 	"github.com/avanha/pmaas-spi"
+	spienvironment "github.com/avanha/pmaas-spi/environment"
 	"github.com/avanha/pmaas-spi/tracking"
 )
 
@@ -305,29 +306,97 @@ func TestClimateDataSource_AnUnknownEntityIsNotFoundAndAnEntityWithNoRepoHasNoDa
 	}
 }
 
-func TestClimateDataSource_IsRegisteredForBothKindsOfEntity(t *testing.T) {
+func TestDataSources_AreRegisteredUnderBothTypesBecauseTheTypesCannotTellTheKindsApart(t *testing.T) {
 	container := &sourceRecorder{}
 	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
 	p.state.container = container
 
 	p.registerDataSources()
 
-	for entityType, source := range map[reflect.Type]string{entities.WirelessThermometerType: SignalSource, entities.ThermostatType: ""} {
-		sources := container.sources[entityType]
+	want := []string{ClimateSource, CurrentSource, DailySource, PeriodSource, SignalSource, BatterySource, RuntimeSource, StateSource}
 
-		if len(sources) == 0 || sources[0] != ClimateSource {
-			t.Errorf("every kind has the climate source: %v", sources)
+	for _, entityType := range []reflect.Type{entities.WirelessThermometerType, entities.ThermostatType} {
+		if !reflect.DeepEqual(container.sources[entityType], want) {
+			t.Errorf("%v: %v", entityType, container.sources[entityType])
 		}
+	}
 
-		has := false
+	// Which is why the two interfaces, which have the same methods, each fit the other, and the core takes the first registration.
+	if !entities.ThermostatType.AssignableTo(entities.WirelessThermometerType) || !entities.WirelessThermometerType.AssignableTo(entities.ThermostatType) {
+		t.Error("if the types become distinct, the sources need not look at the kind of the entity")
+	}
+}
 
-		for _, name := range sources {
-			has = has || name == SignalSource
+func hostedWireless(t *testing.T, p *plugin, source string, repo tracking.TrackableHistoryRepo) string {
+	t.Helper()
+
+	p.processEntity(source, reflect.TypeFor[spienvironment.IWirelessThermometer](), "Patio", nil)
+
+	entity, ok := p.state.entities[source].(*thermometer.WirelessThermometer)
+
+	if !ok {
+		t.Fatalf("no wireless thermometer hosted for %s", source)
+	}
+
+	if err := entity.SetHistoryRepo(repo); err != nil {
+		t.Fatal(err)
+	}
+
+	return entity.GetPmaasEntityId()
+}
+
+func TestDataSources_AnswerByTheKindOfTheEntityAndNotForTheKindItIsNot(t *testing.T) {
+	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
+	repo := &rangeRepo{rangeFn: func(_ context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Error: tracking.ErrNoData}
+	}}
+	wirelessId := hostedWireless(t, p, "ble_1", repo)
+	thermostatId := hostedThermometer(t, p, "nest_1", repo)
+	request := climateRequest(day, day.Add(time.Hour), 100)
+
+	for name, c := range map[string]struct {
+		source   func(string, spi.DataRequest) <-chan spi.DataResult
+		wireless bool
+		thermo   bool
+	}{
+		"climate": {p.climateDataSource, true, true}, "signal": {p.signalDataSource, true, false}, "battery": {p.batteryDataSource, true, false},
+		"period": {p.periodDataSource, true, true}, "runtime": {p.runtimeDataSource, false, true}, "state": {p.stateDataSource, false, true},
+		"current": {p.currentDataSource, true, true}, "daily": {p.dailyDataSource, true, true},
+	} {
+		for kind, id := range map[string]string{"wireless": wirelessId, "thermostat": thermostatId} {
+			result := <-c.source(id, request)
+			found := !errors.Is(result.Err, spi.ErrDataNotFound)
+
+			if found != (kind == "wireless" && c.wireless || kind == "thermostat" && c.thermo) {
+				t.Errorf("%s of a %s: found %v (%v)", name, kind, found, result.Err)
+			}
 		}
+	}
+}
 
-		if has != (source != "") {
-			t.Errorf("a wireless thermometer has a signal, and a thermostat, which has no battery or radio, has none: %v", container.sources)
+func TestPeriodAndClimate_AThermostatIsNotAskedForASignalAndGetsItsSetpoints(t *testing.T) {
+	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
+	repo := &rangeRepo{rangeFn: func(_ context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+		return tracking.ResultOrError[tracking.Series]{Error: tracking.ErrNoData}
+	}}
+	id := hostedThermometer(t, p, "nest_1", repo)
+	request := climateRequest(day, day.Add(time.Hour), 100)
+
+	<-p.periodDataSource(id, request)
+	<-p.climateDataSource(id, request)
+
+	for _, query := range repo.queries {
+		for _, field := range query.Fields {
+			if field.Field == "RSSI" || field.Field == "BatteryLevel" {
+				t.Errorf("a thermostat has no %s: %+v", field.Field, query)
+			}
 		}
+	}
+
+	last := repo.queries[len(repo.queries)-1]
+
+	if len(last.Fields) != 4 || last.Fields[2].Field != "HeatSetpoint" || last.Fields[3].Field != "CoolSetpoint" {
+		t.Errorf("the climate of a thermostat has its setpoints: %+v", last.Fields)
 	}
 }
 
@@ -502,7 +571,7 @@ func TestSignalDataSource_QueriesTheRepoOfTheWirelessThermometer(t *testing.T) {
 			Times: []time.Time{day}, Columns: []tracking.SeriesColumn{{Name: "BatteryLevel", Values: []any{int64(90)}}, {Name: "RSSI", Values: []any{int64(-55)}}},
 		}}
 	}}
-	id := hostedThermometer(t, p, "nest_1", repo)
+	id := hostedWireless(t, p, "ble_1", repo)
 
 	select {
 	case result := <-p.signalDataSource(id, climateRequest(day, day.Add(time.Hour), 100)):

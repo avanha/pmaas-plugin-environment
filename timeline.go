@@ -55,12 +55,20 @@ type segment struct {
 }
 
 func (p *plugin) runtimeDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	if p.kindOf(entityId) != kindThermostat {
+		return failedDataResult(spi.ErrDataNotFound)
+	}
+
 	return p.startQuery(entityId, request, func(ctx context.Context, repo tracking.TrackableHistoryRepo) (spi.DataResponse, error) {
 		return queryRuntime(ctx, repo, request, time.Now())
 	})
 }
 
 func (p *plugin) stateDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	if p.kindOf(entityId) != kindThermostat {
+		return failedDataResult(spi.ErrDataNotFound)
+	}
+
 	return p.startQuery(entityId, request, func(ctx context.Context, repo tracking.TrackableHistoryRepo) (spi.DataResponse, error) {
 		return queryState(ctx, repo, request, time.Now())
 	})

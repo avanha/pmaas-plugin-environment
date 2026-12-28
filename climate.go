@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/avanha/pmaas-plugin-environment/internal/thermometer"
 	"math"
 	"reflect"
 	"time"
@@ -65,40 +66,69 @@ type historyHolder interface {
 
 // registerDataSources registers the data sources of the pages of this plugin's entities, which are registered by their type.
 func (p *plugin) registerDataSources() {
-	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, ClimateSource, p.climateDataSource)
-	p.state.container.RegisterEntityDataSource(entities.ThermostatType, ClimateSource, p.thermostatDataSource)
-
-	// A thermostat is not battery powered and has no radio signal to measure.
-	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, SignalSource, p.signalDataSource)
-
-	// What the detail page shows besides the charts.
+	// WirelessThermometer and Thermostat are interfaces with the same methods, so each is assignable to the other, and the core takes the
+	// first registration of a name that an entity's type fits: one is as good as the other. So a source is registered under both types,
+	// and finds out what the entity it is asked about really is (see kindOf), and answers for it, or says there is no such source.
 	for _, entityType := range []reflect.Type{entities.WirelessThermometerType, entities.ThermostatType} {
+		p.state.container.RegisterEntityDataSource(entityType, ClimateSource, p.climateDataSource)
 		p.state.container.RegisterEntityDataSource(entityType, CurrentSource, p.currentDataSource)
 		p.state.container.RegisterEntityDataSource(entityType, DailySource, p.dailyDataSource)
+		p.state.container.RegisterEntityDataSource(entityType, PeriodSource, p.periodDataSource)
+		p.state.container.RegisterEntityDataSource(entityType, SignalSource, p.signalDataSource)
+		p.state.container.RegisterEntityDataSource(entityType, BatterySource, p.batteryDataSource)
+		p.state.container.RegisterEntityDataSource(entityType, RuntimeSource, p.runtimeDataSource)
+		p.state.container.RegisterEntityDataSource(entityType, StateSource, p.stateDataSource)
+	}
+}
+
+// entityKind is what an entity this plugin hosts is, which its type as a data source is registered under cannot say.
+type entityKind int
+
+const (
+	kindUnknown entityKind = iota
+	kindWirelessThermometer
+	kindThermostat
+)
+
+// kindOf is the kind of the entity with the PMAAS id. It runs on the plugin goroutine.
+func (p *plugin) kindOf(pmaasEntityId string) entityKind {
+	tracked, found := p.findEntity(pmaasEntityId)
+
+	if !found {
+		return kindUnknown
 	}
 
-	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, PeriodSource, p.periodDataSource(true))
-	p.state.container.RegisterEntityDataSource(entities.ThermostatType, PeriodSource, p.periodDataSource(false))
-	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, BatterySource, p.batteryDataSource)
-
-	// What the HVAC of a thermostat has been doing.
-	p.state.container.RegisterEntityDataSource(entities.ThermostatType, RuntimeSource, p.runtimeDataSource)
-	p.state.container.RegisterEntityDataSource(entities.ThermostatType, StateSource, p.stateDataSource)
+	switch tracked.(type) {
+	case *thermometer.Thermostat:
+		return kindThermostat
+	case *thermometer.WirelessThermometer:
+		return kindWirelessThermometer
+	default:
+		return kindUnknown
+	}
 }
 
 // climateDataSource starts the query for the temperature and humidity of an entity. It runs on the plugin goroutine, where it finds
 // the entity and its repo, and hands the query to a goroutine of its own, which the plugin waits for when it stops (see StartDataQuery).
 func (p *plugin) climateDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
-	return p.startSeriesQuery(entityId, request, climateSpecs)
-}
-
-// thermostatDataSource is the climate source of a thermostat: the climate, and the setpoints.
-func (p *plugin) thermostatDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
-	return p.startSeriesQuery(entityId, request, thermostatSpecs)
+	switch p.kindOf(entityId) {
+	case kindThermostat:
+		// The climate, and the setpoints.
+		return p.startSeriesQuery(entityId, request, thermostatSpecs)
+	case kindWirelessThermometer:
+		return p.startSeriesQuery(entityId, request, climateSpecs)
+	default:
+		return failedDataResult(spi.ErrDataNotFound)
+	}
 }
 
 // signalDataSource starts the query for the battery level and signal strength of an entity, as climateDataSource does for its climate.
 func (p *plugin) signalDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	// A thermostat is not battery powered and has no radio signal to measure.
+	if p.kindOf(entityId) != kindWirelessThermometer {
+		return failedDataResult(spi.ErrDataNotFound)
+	}
+
 	return p.startSeriesQuery(entityId, request, signalSpecs)
 }
 

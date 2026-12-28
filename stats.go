@@ -7,6 +7,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/avanha/pmaas-plugin-environment/data"
 	"github.com/avanha/pmaas-plugin-environment/internal/thermometer"
 	"github.com/avanha/pmaas-spi"
 	"github.com/avanha/pmaas-spi/tracking"
@@ -37,6 +38,8 @@ const (
 
 	// batteryLookback is how far back the battery's changes are read for the estimate.
 	batteryLookback = 120 * 24 * time.Hour
+	// batteryMaxChanges is how many changes of the level are read, which a battery that wobbles can exceed in the lookback.
+	batteryMaxChanges = 2000
 	// batteryMinSpan and batteryMinChanges are what an estimate needs: a battery that has been draining long enough, and changed
 	// enough, that the slope is more than a guess.
 	batteryMinSpan    = 7 * 24 * time.Hour
@@ -166,13 +169,17 @@ func currentResponse(live thermometer.Live, at time.Time) spi.DataResponse {
 	return rowResponse(at, values)
 }
 
-// periodDataSource starts the query of the stats of the requested range. withSignal is whether the entity has a signal strength.
-func (p *plugin) periodDataSource(withSignal bool) spi.EntityDataSourceFunc {
-	return func(entityId string, request spi.DataRequest) <-chan spi.DataResult {
-		return p.startQuery(entityId, request, func(ctx context.Context, repo tracking.TrackableHistoryRepo) (spi.DataResponse, error) {
-			return queryPeriod(ctx, repo, request, withSignal)
-		})
+// periodDataSource starts the query of the stats of the requested range. Only a wireless thermometer has a signal strength.
+func (p *plugin) periodDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	kind := p.kindOf(entityId)
+
+	if kind == kindUnknown {
+		return failedDataResult(spi.ErrDataNotFound)
 	}
+
+	return p.startQuery(entityId, request, func(ctx context.Context, repo tracking.TrackableHistoryRepo) (spi.DataResponse, error) {
+		return queryPeriod(ctx, repo, request, kind == kindWirelessThermometer)
+	})
 }
 
 func (p *plugin) dailyDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
@@ -182,6 +189,10 @@ func (p *plugin) dailyDataSource(entityId string, request spi.DataRequest) <-cha
 }
 
 func (p *plugin) batteryDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	if p.kindOf(entityId) != kindWirelessThermometer {
+		return failedDataResult(spi.ErrDataNotFound)
+	}
+
 	return p.startQuery(entityId, request, func(ctx context.Context, repo tracking.TrackableHistoryRepo) (spi.DataResponse, error) {
 		return queryBattery(ctx, repo, request)
 	})
@@ -435,15 +446,27 @@ func queryBattery(ctx context.Context, repo tracking.TrackableHistoryRepo, reque
 		now = time.Now()
 	}
 
+	// The level is what the newest sample says, and not the last change in the list below, which is the newest only if the list is whole.
+	current, hasCurrent := currentBatteryLevel(ctx, repo, now)
 	from := now.Add(-batteryLookback)
-	result := repo.Transitions(ctx, tracking.TransitionsQuery{From: from, To: now, Field: "BatteryLevel", Limit: 2000})
+	result := repo.Transitions(ctx, tracking.TransitionsQuery{From: from, To: now, Field: "BatteryLevel", Limit: batteryMaxChanges})
 
 	if err := periodError(result.Error); err != nil {
 		return spi.DataResponse{}, err
 	}
 
-	if errors.Is(result.Error, tracking.ErrNoData) {
-		return spi.DataResponse{}, nil
+	levelOnly := func() spi.DataResponse {
+		if !hasCurrent {
+			return spi.DataResponse{}
+		}
+
+		return rowResponse(now, []scalar{{"battery_level", "%", current}})
+	}
+
+	// A level that wobbles can change more often than the list holds, and what comes back is then the oldest changes, which are of
+	// another battery. That is not history to estimate from.
+	if errors.Is(result.Error, tracking.ErrNoData) || result.Result.Truncated {
+		return levelOnly(), nil
 	}
 
 	var points []batteryPoint
@@ -458,7 +481,32 @@ func queryBattery(ctx context.Context, repo tracking.TrackableHistoryRepo, reque
 		}
 	}
 
+	if len(points) == 0 {
+		return levelOnly(), nil
+	}
+
+	if hasCurrent {
+		points[len(points)-1].level = current
+	}
+
 	return batteryResponse(points, now), nil
+}
+
+// currentBatteryLevel is the battery level of the newest sample, if it has one.
+func currentBatteryLevel(ctx context.Context, repo tracking.TrackableHistoryRepo, now time.Time) (float64, bool) {
+	sample := repo.SampleAsOf(ctx, now)
+
+	if sample.Error != nil {
+		return 0, false
+	}
+
+	row, ok := sample.Result.Data.(data.WirelessThermometerData)
+
+	if !ok || row.BatteryLevel <= 0 {
+		return 0, false
+	}
+
+	return float64(row.BatteryLevel), true
 }
 
 // batteryResponse is the response of the battery source for the levels the battery has had, oldest first.

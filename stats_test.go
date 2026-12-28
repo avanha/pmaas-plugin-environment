@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/avanha/pmaas-plugin-environment/entities"
+	"github.com/avanha/pmaas-plugin-environment/data"
 	"github.com/avanha/pmaas-plugin-environment/internal/thermometer"
 	"github.com/avanha/pmaas-spi"
 	"github.com/avanha/pmaas-spi/tracking"
@@ -266,11 +266,22 @@ func TestQueryDaily_IsARowForEachDayInTheZoneOfTheRequestAndLeavesOutHumidityTha
 type transitionRepo struct {
 	tracking.TrackableHistoryRepo
 
+	// sample is the newest sample, and none if it is nil.
+	sample *data.WirelessThermometerData
+
 	transitions func(query tracking.TransitionsQuery) tracking.ResultOrError[tracking.Transitions]
 }
 
 func (r *transitionRepo) Transitions(_ context.Context, query tracking.TransitionsQuery) tracking.ResultOrError[tracking.Transitions] {
 	return r.transitions(query)
+}
+
+func (r *transitionRepo) SampleAsOf(context.Context, time.Time) tracking.ResultOrError[tracking.DataSample] {
+	if r.sample == nil {
+		return tracking.ResultOrError[tracking.DataSample]{Error: tracking.ErrNoData}
+	}
+
+	return tracking.ResultOrError[tracking.DataSample]{Result: tracking.DataSample{Data: *r.sample}}
 }
 
 func levels(start time.Time, step time.Duration, values ...any) tracking.Transitions {
@@ -413,73 +424,6 @@ func TestBatteryResponse_ALevelThatIsNotFallingAndAnEstimateBeyondTenYearsHaveNo
 	}
 }
 
-func TestDataSources_ThermostatsHaveRuntimeAndStateButNoSignalOrBatteryAndWirelessHaveNeither(t *testing.T) {
-	container := &sourceRecorder{}
-	p := newPluginWithContainer(&viewContainer{views: map[string]spi.EntityViewFunc{}})
-	p.state.container = container
-	p.registerDataSources()
-
-	if !reflect.DeepEqual(container.sources[entities.WirelessThermometerType],
-		[]string{ClimateSource, SignalSource, CurrentSource, DailySource, PeriodSource, BatterySource}) {
-		t.Errorf("wireless thermometer: %v", container.sources[entities.WirelessThermometerType])
-	}
-
-	if !reflect.DeepEqual(container.sources[entities.ThermostatType], []string{ClimateSource, CurrentSource, DailySource, PeriodSource, RuntimeSource, StateSource}) {
-		t.Errorf("thermostat: %v", container.sources[entities.ThermostatType])
-	}
-}
-
-func TestQuerySeries_ABucketedSignalQueryAsksForTheLastBatteryLevelAndTheAverageSignal(t *testing.T) {
-	repo := &rangeRepo{rangeFn: func(_ context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
-		series := tracking.Series{Times: []time.Time{day, day.Add(time.Minute)}, Columns: []tracking.SeriesColumn{
-			{Values: []any{90.0, 90.0}}, {Values: []any{-60.0, -61.0}}}}
-		// The raw query is cut off, so the range is bucketed.
-		series.Truncated = query.Bucket.IsZero()
-
-		return tracking.ResultOrError[tracking.Series]{Result: series}
-	}}
-
-	if _, err := querySeries(context.Background(), repo, climateRequest(day, day.Add(7*24*time.Hour), 551), signalSpecs); err != nil {
-		t.Fatal(err)
-	}
-
-	if len(repo.queries) != 2 {
-		t.Fatalf("a raw query and a bucketed one: %+v", repo.queries)
-	}
-
-	raw, bucketed := repo.queries[0], repo.queries[1]
-
-	if raw.Fields[0].Aggregate != 0 || raw.Fields[1].Aggregate != 0 {
-		t.Errorf("raw rows have no aggregate: %+v", raw.Fields)
-	}
-
-	if bucketed.Fields[0].Field != "BatteryLevel" || bucketed.Fields[0].Aggregate != tracking.AggregateLast ||
-		bucketed.Fields[1].Field != "RSSI" || bucketed.Fields[1].Aggregate != tracking.AggregateAvg {
-		t.Errorf("a field stored on change can only be asked for its last value: %+v", bucketed.Fields)
-	}
-}
-
-func TestBatteryResponse_ASmallRiseIsAWobbleAndOnlyALargeOneIsARenewal(t *testing.T) {
-	start := day
-	at := func(days int) time.Time { return start.Add(time.Duration(days) * 24 * time.Hour) }
-
-	// 90, up to 92, then down: nothing was renewed, and the whole line is the drain.
-	wobble := []batteryPoint{{at(0), 90}, {at(10), 88}, {at(20), 92}, {at(30), 86}, {at(40), 84}}
-	response := batteryResponse(wobble, at(41))
-
-	if column(response, "battery_renewed_time") != nil || column(response, "battery_drain_per_day") == nil || !near(column(response, "battery_changes"), 4) {
-		t.Errorf("a rise of four is a wobble: %+v", response.Columns)
-	}
-
-	// A rise of exactly ten is a new battery, and only what came after it counts.
-	renewed := []batteryPoint{{at(0), 50}, {at(10), 40}, {at(20), 50}, {at(30), 49}, {at(40), 48}, {at(50), 47}}
-	response = batteryResponse(renewed, at(51))
-
-	if !near(column(response, "battery_renewed_time"), float64(at(20).Unix())) || !near(column(response, "battery_changes"), 3) {
-		t.Errorf("a rise of ten is a renewal: %+v", response.Columns)
-	}
-}
-
 func TestCurrentResponse_AThermostatHasWhatItIsDoingItsSetpointsAndItsConnection(t *testing.T) {
 	since := day.Add(-time.Hour)
 	live := thermometer.Live{
@@ -527,5 +471,47 @@ func TestSeriesResponse_ASetpointOfZeroIsAGapAndASetpointNeverKnownHasNoColumn(t
 
 	if heat[0] != nil || heat[1] == nil || *heat[1] != 22 {
 		t.Errorf("the heat setpoint: %v", heat)
+	}
+}
+
+func TestQueryBattery_TheLevelIsThatOfTheNewestSampleAndATruncatedListGivesNoEstimate(t *testing.T) {
+	now := day.Add(100 * 24 * time.Hour)
+	sample := &data.WirelessThermometerData{BatteryLevel: 96}
+
+	// What came back is the oldest of the changes: a dying battery, which was replaced after them.
+	repo := &transitionRepo{sample: sample, transitions: func(query tracking.TransitionsQuery) tracking.ResultOrError[tracking.Transitions] {
+		if query.Limit != batteryMaxChanges {
+			t.Errorf("limit %d", query.Limit)
+		}
+
+		return tracking.ResultOrError[tracking.Transitions]{Result: tracking.Transitions{
+			Start: int64(30), Truncated: true, Items: []tracking.Transition{{Time: query.From.Add(24 * time.Hour), Value: int64(15)},
+				{Time: query.From.Add(48 * time.Hour), Value: int64(14)}, {Time: query.From.Add(72 * time.Hour), Value: int64(13)}}}}
+	}}
+
+	response, err := queryBattery(context.Background(), repo, climateRequest(day, now, 100))
+
+	if err != nil || !near(column(response, "battery_level"), 96) || len(response.Columns) != 1 {
+		t.Errorf("the level and nothing else: %v %+v", err, response.Columns)
+	}
+
+	// With no sample there is nothing to say.
+	repo.sample = nil
+
+	if response, err := queryBattery(context.Background(), repo, climateRequest(day, now, 100)); err != nil || len(response.Times) != 0 {
+		t.Errorf("%v %+v", err, response)
+	}
+}
+
+func TestQueryBattery_AWholeListUsesTheNewestSamplesLevelForTheLastPoint(t *testing.T) {
+	now := day.Add(100 * 24 * time.Hour)
+	repo := &transitionRepo{sample: &data.WirelessThermometerData{BatteryLevel: 71}, transitions: func(query tracking.TransitionsQuery) tracking.ResultOrError[tracking.Transitions] {
+		return tracking.ResultOrError[tracking.Transitions]{Result: tracking.Transitions{Start: int64(80), Items: []tracking.Transition{{Time: query.From.Add(60 * 24 * time.Hour), Value: int64(70)}}}}
+	}}
+
+	response, err := queryBattery(context.Background(), repo, climateRequest(day, now, 100))
+
+	if err != nil || !near(column(response, "battery_level"), 71) {
+		t.Errorf("%v %+v", err, response.Columns)
 	}
 }
