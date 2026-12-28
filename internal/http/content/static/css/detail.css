@@ -125,10 +125,10 @@
 
 .environment-detail .strip-segment.off,
 .environment-detail .strip-key.off {
-    background: #ffffff;
+    background: #e7f5ff;
 }
 
-/* White does not show against the page, so its key has an outline. */
+/* A very light blue does not show well against the page either, so its key has an outline. */
 .environment-detail .strip-key.off {
     border: 1px solid #adb5bd;
 }
