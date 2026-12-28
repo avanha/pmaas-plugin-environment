@@ -2,15 +2,12 @@ package environment
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"github.com/avanha/pmaas-plugin-environment/internal/thermometer"
-	"math"
 	"reflect"
-	"time"
 
 	"github.com/avanha/pmaas-plugin-environment/entities"
 	"github.com/avanha/pmaas-spi"
+	"github.com/avanha/pmaas-spi/datasource"
 	"github.com/avanha/pmaas-spi/tracking"
 )
 
@@ -20,44 +17,29 @@ const ClimateSource = "climate"
 // SignalSource is the name of the data source of the battery level and signal strength (RSSI) of a wireless thermometer.
 const SignalSource = "signal"
 
-// seriesSpec describes a column of a data source's response: the field of the entity's history it reads, the column's name and unit,
-// and whether the column is left out when no row has a value (a sensor that has no humidity, or no battery, stores none).
-type seriesSpec struct {
-	field    string
-	name     string
-	unit     string
-	optional bool
-	// last is whether the field is stored when it changes, which a bucket can only answer with its last value: an average of it is
-	// not defined, and the history refuses to compute one.
-	last bool
-	// zeroIsGap is whether a value of zero is a gap: a setpoint of zero was never set, only not known.
-	zeroIsGap bool
-}
+// seriesSpec describes a column of a data source's response (see datasource.Spec).
+type seriesSpec = datasource.Spec
 
 var (
 	climateSpecs = []seriesSpec{
-		{field: "Temperature", name: "temperature", unit: "C"},
-		{field: "Humidity", name: "humidity", unit: "%", optional: true},
+		{Field: "Temperature", Name: "temperature", Unit: "C"},
+		{Field: "Humidity", Name: "humidity", Unit: "%", Optional: true},
 	}
 	// Battery is stored when it changes, so a bucket or row without one carries the last (see the history repo).
 	// thermostatSpecs add the setpoints to the climate. They are stored on change, so a bucket has its last value, and a mode that
 	// does not use one has none.
 	thermostatSpecs = []seriesSpec{
-		{field: "Temperature", name: "temperature", unit: "C"},
-		{field: "Humidity", name: "humidity", unit: "%", optional: true},
-		{field: "HeatSetpoint", name: "heat_setpoint", unit: "C", optional: true, last: true, zeroIsGap: true},
-		{field: "CoolSetpoint", name: "cool_setpoint", unit: "C", optional: true, last: true, zeroIsGap: true},
+		{Field: "Temperature", Name: "temperature", Unit: "C"},
+		{Field: "Humidity", Name: "humidity", Unit: "%", Optional: true},
+		{Field: "HeatSetpoint", Name: "heat_setpoint", Unit: "C", Optional: true, Last: true, ZeroIsGap: true},
+		{Field: "CoolSetpoint", Name: "cool_setpoint", Unit: "C", Optional: true, Last: true, ZeroIsGap: true},
 	}
 
 	signalSpecs = []seriesSpec{
-		{field: "BatteryLevel", name: "battery", unit: "%", optional: true, last: true},
-		{field: "RSSI", name: "rssi", unit: "dBm", optional: true},
+		{Field: "BatteryLevel", Name: "battery", Unit: "%", Optional: true, Last: true},
+		{Field: "RSSI", Name: "rssi", Unit: "dBm", Optional: true},
 	}
 )
-
-// bucketSteps are the bucket widths a graph is grouped by, smallest first. A day is the largest: a range that needs more is still
-// grouped by the day.
-var bucketSteps = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour, 6 * time.Hour, 24 * time.Hour}
 
 // historyHolder is an entity that can be asked for its history repo.
 type historyHolder interface {
@@ -208,78 +190,12 @@ func queryClimate(ctx context.Context, repo tracking.TrackableHistoryRepo, reque
 // querySeries is queryClimate for any list of columns: the same raw query, and the same fall back to buckets.
 func querySeries(
 	ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, specs []seriesSpec) (spi.DataResponse, error) {
-	if repo == nil {
-		return spi.DataResponse{}, nil
-	}
-
-	series, err := rangeOf(ctx, repo, request, specs, tracking.Bucket{}, 0)
-
-	// A raw result that fills the limit is taken as cut off, whatever the repo says: a repo that cannot tell would otherwise show the
-	// first rows of a long range as if they were all of it. Rows that happen to fill the limit exactly are bucketed, which costs one
-	// more query and shows the same data.
-	if err == nil && (series.Truncated || len(series.Times) >= request.MaxPoints) {
-		bucket := bucketFor(request)
-		series, err = rangeOf(ctx, repo, request, specs, bucket, tracking.AggregateAvg)
-	}
-
-	if errors.Is(err, tracking.ErrNoData) {
-		return spi.DataResponse{}, nil
-	}
-
-	if errors.Is(err, tracking.ErrTooManyRows) {
-		return spi.DataResponse{}, fmt.Errorf("%w: %v", spi.ErrDataBadRequest, err)
-	}
-
-	if err != nil {
-		return spi.DataResponse{}, err
-	}
-
-	return seriesResponse(series, specs), nil
+	return datasource.Query(ctx, repo, request, specs)
 }
 
-func rangeOf(
-	ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, specs []seriesSpec, bucket tracking.Bucket,
-	aggregate tracking.Aggregate) (tracking.Series, error) {
-	fields := make([]tracking.SeriesField, len(specs))
-
-	for i, spec := range specs {
-		fields[i] = tracking.SeriesField{Field: spec.field, Aggregate: aggregate}
-
-		if spec.last && !bucket.IsZero() {
-			fields[i].Aggregate = tracking.AggregateLast
-		}
-	}
-
-	query := tracking.RangeQuery{From: request.From, To: request.To, Fields: fields, Bucket: bucket}
-
-	if bucket.IsZero() {
-		query.Limit = request.MaxPoints
-	}
-
-	result := repo.Range(ctx, query)
-
-	return result.Result, result.Error
-}
-
-// bucketFor is the bucket for a request: the smallest step that makes no more than MaxPoints of the range, by the calendar day
-// when that is a day and the request has a time zone a database can use.
+// bucketFor is the bucket for a request (see datasource.BucketFor).
 func bucketFor(request spi.DataRequest) tracking.Bucket {
-	width := bucketSteps[len(bucketSteps)-1]
-	needed := request.To.Sub(request.From) / time.Duration(request.MaxPoints)
-
-	for _, step := range bucketSteps {
-		if step >= needed {
-			width = step
-
-			break
-		}
-	}
-
-	if width == 24*time.Hour && request.Location != nil && request.Location != time.Local && request.Location.String() != "Local" {
-		return tracking.Bucket{CalendarDay: true, TimeZone: request.Location.String()}
-	}
-
-	return tracking.Bucket{Width: width}
+	return datasource.BucketFor(request)
 }
 
 func climateResponse(series tracking.Series) spi.DataResponse {
@@ -287,77 +203,9 @@ func climateResponse(series tracking.Series) spi.DataResponse {
 }
 
 func seriesResponse(series tracking.Series, specs []seriesSpec) spi.DataResponse {
-	times := make([]float64, len(series.Times))
-
-	for i, t := range series.Times {
-		times[i] = float64(t.UnixNano()) / 1e9
-	}
-
-	response := spi.DataResponse{Times: times}
-
-	for i, spec := range specs {
-		if i >= len(series.Columns) {
-			break
-		}
-
-		values, hasValue := numbers(series.Columns[i].Values)
-
-		if spec.zeroIsGap {
-			hasValue = false
-
-			for j, value := range values {
-				if value == 0 {
-					values[j] = math.NaN()
-				} else if !math.IsNaN(value) {
-					hasValue = true
-				}
-			}
-		}
-
-		// A thermometer with no humidity sensor stores none, which would be a column of gaps.
-		if !hasValue && spec.optional {
-			continue
-		}
-
-		response.Columns = append(response.Columns, spi.DataColumn{Name: spec.name, Unit: spec.unit, Values: spi.Values(values)})
-	}
-
-	return response
-}
-
-// numbers converts a column of stored values to numbers, a gap being NaN, and says whether it had any value.
-func numbers(values []any) (converted []float64, hasValue bool) {
-	converted = make([]float64, len(values))
-
-	for i, value := range values {
-		number, ok := toFloat(value)
-
-		if !ok {
-			converted[i] = math.NaN()
-
-			continue
-		}
-
-		converted[i] = number
-		hasValue = true
-	}
-
-	return converted, hasValue
+	return datasource.Response(series, specs)
 }
 
 func toFloat(value any) (float64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return v, true
-	case float32:
-		return float64(v), true
-	case int64:
-		return float64(v), true
-	case int32:
-		return float64(v), true
-	case int:
-		return float64(v), true
-	default:
-		return 0, false
-	}
+	return datasource.Float(value)
 }

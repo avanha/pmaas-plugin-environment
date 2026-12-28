@@ -376,12 +376,12 @@ func extremeTime(
 
 // dailySpecs are the columns of the daily table, in the order they are asked for.
 var dailySpecs = []seriesSpec{
-	{field: "Temperature", name: "temperature_min", unit: "C"},
-	{field: "Temperature", name: "temperature_avg", unit: "C"},
-	{field: "Temperature", name: "temperature_max", unit: "C"},
-	{field: "Humidity", name: "humidity_min", unit: "%", optional: true},
-	{field: "Humidity", name: "humidity_avg", unit: "%", optional: true},
-	{field: "Humidity", name: "humidity_max", unit: "%", optional: true},
+	{Field: "Temperature", Name: "temperature_min", Unit: "C"},
+	{Field: "Temperature", Name: "temperature_avg", Unit: "C"},
+	{Field: "Temperature", Name: "temperature_max", Unit: "C"},
+	{Field: "Humidity", Name: "humidity_min", Unit: "%", Optional: true},
+	{Field: "Humidity", Name: "humidity_avg", Unit: "%", Optional: true},
+	{Field: "Humidity", Name: "humidity_max", Unit: "%", Optional: true},
 }
 
 var dailyAggregates = []tracking.Aggregate{
@@ -399,7 +399,7 @@ func queryDaily(ctx context.Context, repo tracking.TrackableHistoryRepo, request
 	fields := make([]tracking.SeriesField, len(dailySpecs))
 
 	for i, spec := range dailySpecs {
-		fields[i] = tracking.SeriesField{Field: spec.field, Aggregate: dailyAggregates[i]}
+		fields[i] = tracking.SeriesField{Field: spec.Field, Aggregate: dailyAggregates[i]}
 	}
 
 	bucket := tracking.Bucket{Width: 24 * time.Hour}
