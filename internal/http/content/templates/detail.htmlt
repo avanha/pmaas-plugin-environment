@@ -34,7 +34,8 @@
     <div class="pmaas-chart" data-url="{{.ClimatePath | html}}" data-default-range="24h" data-series="{{.ClimateSeries | html}}"></div>
     {{if .IsThermostat}}
     <div class="pmaas-strip detail-strip" data-url="{{.StatePath | html}}"></div>
-    <div class="strip-legend"><span class="strip-key heating"></span> Heating <span class="strip-key cooling"></span> Cooling <span class="strip-key off"></span> Off <span class="strip-key nodata"></span> No data</div>
+    <div class="pmaas-strip detail-strip detail-strip-eco" data-url="{{.EcoPath | html}}" data-states="off,eco" data-names="Not eco,Eco"></div>
+    <div class="strip-legend"><span class="strip-key heating"></span> Heating <span class="strip-key cooling"></span> Cooling <span class="strip-key off"></span> Off <span class="strip-key eco"></span> Eco <span class="strip-key nodata"></span> No data</div>
     {{end}}
     {{if .HasSignal}}
     <h4 class="detail-subtitle">Battery and signal strength</h4>

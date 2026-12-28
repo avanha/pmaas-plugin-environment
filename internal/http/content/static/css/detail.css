@@ -93,6 +93,11 @@
     margin: 0.2rem 64px 0;
 }
 
+/* The strip of eco mode is under the one of the HVAC, with a thin line between them. */
+.environment-detail .detail-strip.detail-strip-eco {
+    margin-top: 2px;
+}
+
 .environment-detail .strip-bar {
     display: flex;
     height: 1.1rem;
@@ -111,6 +116,11 @@
 .environment-detail .strip-segment.cooling,
 .environment-detail .strip-key.cooling {
     background: #1c7ed6;
+}
+
+.environment-detail .strip-segment.eco,
+.environment-detail .strip-key.eco {
+    background: #2f9e44;
 }
 
 .environment-detail .strip-segment.off,

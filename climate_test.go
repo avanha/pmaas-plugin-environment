@@ -313,7 +313,7 @@ func TestDataSources_AreRegisteredUnderBothTypesBecauseTheTypesCannotTellTheKind
 
 	p.registerDataSources()
 
-	want := []string{ClimateSource, CurrentSource, DailySource, PeriodSource, SignalSource, BatterySource, RuntimeSource, StateSource}
+	want := []string{ClimateSource, CurrentSource, DailySource, PeriodSource, SignalSource, BatterySource, RuntimeSource, StateSource, EcoSource}
 
 	for _, entityType := range []reflect.Type{entities.WirelessThermometerType, entities.ThermostatType} {
 		if !reflect.DeepEqual(container.sources[entityType], want) {
@@ -360,7 +360,7 @@ func TestDataSources_AnswerByTheKindOfTheEntityAndNotForTheKindItIsNot(t *testin
 		thermo   bool
 	}{
 		"climate": {p.climateDataSource, true, true}, "signal": {p.signalDataSource, true, false}, "battery": {p.batteryDataSource, true, false},
-		"period": {p.periodDataSource, true, true}, "runtime": {p.runtimeDataSource, false, true}, "state": {p.stateDataSource, false, true},
+		"period": {p.periodDataSource, true, true}, "runtime": {p.runtimeDataSource, false, true}, "state": {p.stateDataSource, false, true}, "eco": {p.ecoDataSource, false, true},
 		"current": {p.currentDataSource, true, true}, "daily": {p.dailyDataSource, true, true},
 	} {
 		for kind, id := range map[string]string{"wireless": wirelessId, "thermostat": thermostatId} {

@@ -20,6 +20,12 @@ const (
 	stateCooling = 2
 )
 
+// stateEco is the state of the eco timeline when eco mode is on; it is off, as for the HVAC, when it is not.
+const stateEco = 1
+
+// maxObservedRows is how many rows a range may have for working out when the status was known.
+const maxObservedRows = 20000
+
 // maxStatusChanges is how many changes of the HVAC status a range may have, which a month of a thermostat that cycles every quarter
 // of an hour is well under.
 const maxStatusChanges = 5000
@@ -64,6 +70,19 @@ func hvacState(status string) int {
 		return stateCooling
 	default:
 		return stateOff
+	}
+}
+
+// ecoState is the state of an eco mode as the thermostat reports it: off when it is OFF, and on when it is any other mode, since that
+// is a kind of eco. Not reported at all is not known.
+func ecoState(eco string) int {
+	switch eco {
+	case "":
+		return stateNoData
+	case "OFF":
+		return stateOff
+	default:
+		return stateEco
 	}
 }
 
@@ -138,11 +157,32 @@ func queryRuntime(ctx context.Context, repo tracking.TrackableHistoryRepo, reque
 	}), nil
 }
 
+func (p *plugin) ecoDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	if p.kindOf(entityId) != kindThermostat {
+		return failedDataResult(spi.ErrDataNotFound)
+	}
+
+	return p.startQuery(entityId, request, func(ctx context.Context, repo tracking.TrackableHistoryRepo) (spi.DataResponse, error) {
+		return queryEco(ctx, repo, request, time.Now())
+	})
+}
+
 // queryState is a row for each stretch of the range in which the HVAC was in one state: its start and end, and the state, which is
 // empty when it is not known.
 func queryState(ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, now time.Time) (spi.DataResponse, error) {
 	segments, err := hvacTimeline(ctx, repo, request, now)
 
+	return stateResponse(segments, err)
+}
+
+// queryEco is queryState for eco mode: a row for each stretch in which it was on, off, or not known.
+func queryEco(ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, now time.Time) (spi.DataResponse, error) {
+	segments, err := ecoTimeline(ctx, repo, request, now)
+
+	return stateResponse(segments, err)
+}
+
+func stateResponse(segments []segment, err error) (spi.DataResponse, error) {
 	if err != nil || len(segments) == 0 {
 		return spi.DataResponse{}, err
 	}
@@ -170,10 +210,21 @@ func queryState(ctx context.Context, repo tracking.TrackableHistoryRepo, request
 }
 
 // hvacTimeline is what the HVAC was doing from the start of the range to its end, or to now if that is sooner: stretches of heating,
-// cooling and off, and of no data, which is any time before the history of the status began, while the server was not running (the
-// run record) and while the thermostat was offline (its connectivity). The stretches follow each other from the start to the end, and
-// neighbors are never of the same state.
+// cooling and off, and of no data, which is any time before the history of the status began, while nothing was heard from the
+// thermostat for longer than its status is taken to hold (see observedSpans), and while it was offline (its connectivity). The
+// stretches follow each other from the start to the end, and neighbors are never of the same state.
 func hvacTimeline(ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, now time.Time) ([]segment, error) {
+	return fieldTimeline(ctx, repo, request, now, "HvacStatus", hvacState)
+}
+
+// ecoTimeline is hvacTimeline for eco mode: stretches of eco and not eco, and of no data.
+func ecoTimeline(ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, now time.Time) ([]segment, error) {
+	return fieldTimeline(ctx, repo, request, now, "EcoMode", ecoState)
+}
+
+func fieldTimeline(
+	ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, now time.Time, field string,
+	stateOf func(string) int) ([]segment, error) {
 	if repo == nil {
 		return nil, nil
 	}
@@ -188,18 +239,18 @@ func hvacTimeline(ctx context.Context, repo tracking.TrackableHistoryRepo, reque
 		return nil, nil
 	}
 
-	statuses := repo.Transitions(ctx, tracking.TransitionsQuery{From: from, To: end, Field: "HvacStatus", Limit: maxStatusChanges})
+	changes := repo.Transitions(ctx, tracking.TransitionsQuery{From: from, To: end, Field: field, Limit: maxStatusChanges})
 
-	if err := transitionsError(statuses.Error); err != nil {
+	if err := transitionsError(changes.Error); err != nil {
 		return nil, err
 	}
 
-	if errors.Is(statuses.Error, tracking.ErrNoData) {
+	if errors.Is(changes.Error, tracking.ErrNoData) {
 		return nil, nil
 	}
 
-	if statuses.Result.Truncated {
-		return nil, fmt.Errorf("%w: the range has too many changes of status", spi.ErrDataBadRequest)
+	if changes.Result.Truncated {
+		return nil, fmt.Errorf("%w: the range has too many changes of %s", spi.ErrDataBadRequest, field)
 	}
 
 	observed, err := observedSpans(ctx, repo, from, end)
@@ -208,7 +259,7 @@ func hvacTimeline(ctx context.Context, repo tracking.TrackableHistoryRepo, reque
 		return nil, err
 	}
 
-	return clipToObserved(statusSegments(statuses.Result, from, end), observed), nil
+	return clipToObserved(statusSegments(changes.Result, from, end, stateOf), observed), nil
 }
 
 func transitionsError(err error) error {
@@ -222,15 +273,15 @@ func transitionsError(err error) error {
 	}
 }
 
-// statusSegments are the stretches of the range in each status, from the status at its start and the changes in it. Before the
-// first status that is known, it is not known.
-func statusSegments(transitions tracking.Transitions, from time.Time, end time.Time) []segment {
+// statusSegments are the stretches of the range in each status, from the status at its start and the changes in it, and the state
+// each status is. Before the first status that is known, it is not known.
+func statusSegments(transitions tracking.Transitions, from time.Time, end time.Time, stateOf func(string) int) []segment {
 	var segments []segment
 
 	state, at := stateNoData, from
 
 	if status, ok := transitions.Start.(string); ok {
-		state = hvacState(status)
+		state = stateOf(status)
 	}
 
 	for _, item := range transitions.Items {
@@ -241,7 +292,7 @@ func statusSegments(transitions tracking.Transitions, from time.Time, end time.T
 		}
 
 		segments = appendSegment(segments, segment{start: at, end: item.Time, state: state})
-		state, at = hvacState(status), item.Time
+		state, at = stateOf(status), item.Time
 	}
 
 	return appendSegment(segments, segment{start: at, end: end, state: state})
@@ -262,40 +313,46 @@ func appendSegment(segments []segment, next segment) []segment {
 	return append(segments, next)
 }
 
-// observedSpans are the stretches of the range in which the server was running and the thermostat was reachable, so that the status
-// it had is known. Without a record of the runs the server is taken to have been running all the time, and without a connectivity
-// history the thermostat to have been reachable.
+// observedSpans are the stretches of the range in which the status of the thermostat is known: from each row of its history, for as
+// long as a status is taken to hold (the carry-forward limit of the history, see pushCarryForwardLimit), less the time the thermostat
+// said it was offline. The thermostat writes a row only when something changes, and the Nest plugin hears from it at least once an hour,
+// so a stretch with no row for longer than that is one in which nothing was heard: the server was not running, or the connection was
+// lost, as when a token expired. It needs only the rows, so it is as good for the history from before the run record as for the rest.
 func observedSpans(ctx context.Context, repo tracking.TrackableHistoryRepo, from time.Time, end time.Time) ([]span, error) {
-	observed := []span{{from, end}}
+	rows := repo.Range(ctx, tracking.RangeQuery{
+		From: from, To: end, Fields: []tracking.SeriesField{{Field: "HvacStatus", Aggregate: tracking.AggregateLast}}, Limit: maxObservedRows})
 
-	runs := repo.Runs(ctx, from, end)
-
-	if err := transitionsError(runs.Error); err != nil {
+	if err := transitionsError(rows.Error); err != nil {
 		return nil, err
 	}
 
-	if len(runs.Result) > 0 {
-		observed = observed[:0]
+	if rows.Result.Truncated {
+		return nil, fmt.Errorf("%w: the range has too many rows", spi.ErrDataBadRequest)
+	}
 
-		for i, run := range runs.Result {
-			runEnd := end
+	times := rows.Result.Times
 
-			switch {
-			case !run.Stop.IsZero():
-				runEnd = run.Stop
-			case i+1 < len(runs.Result):
-				// The run did not stop cleanly and a later one began: it ended when the last thing was recorded, which is no later
-				// than the start of the next.
-				runEnd = lastRecorded(ctx, repo, run.Start, runs.Result[i+1].Start)
-			}
+	// The newest row before the range still holds into it.
+	if prior := repo.SampleAsOf(ctx, from); prior.Error == nil && !prior.Result.LastUpdateTime.After(from) {
+		times = append([]time.Time{prior.Result.LastUpdateTime}, times...)
+	}
 
-			start := maxTime(run.Start, from)
-			runEnd = minTime(runEnd, end)
+	var observed []span
 
-			if runEnd.After(start) {
-				observed = append(observed, span{start, runEnd})
-			}
+	for _, rowTime := range times {
+		held := span{maxTime(rowTime, from), minTime(rowTime.Add(pushCarryForwardLimit), end)}
+
+		if !held.end.After(held.start) {
+			continue
 		}
+
+		if last := len(observed) - 1; last >= 0 && !held.start.After(observed[last].end) {
+			observed[last].end = maxTime(observed[last].end, held.end)
+
+			continue
+		}
+
+		observed = append(observed, held)
 	}
 
 	connectivity := repo.Transitions(ctx, tracking.TransitionsQuery{From: from, To: end, Field: "Connectivity", Limit: maxStatusChanges})
@@ -309,18 +366,6 @@ func observedSpans(ctx context.Context, repo tracking.TrackableHistoryRepo, from
 	}
 
 	return subtractSpans(observed, offlineSpans(connectivity.Result, from, end)), nil
-}
-
-// lastRecorded is when the last thing was recorded before the time given, but not before the lower bound, which is where it is
-// taken to be when nothing was.
-func lastRecorded(ctx context.Context, repo tracking.TrackableHistoryRepo, notBefore time.Time, before time.Time) time.Time {
-	sample := repo.SampleAsOf(ctx, before.Add(-time.Nanosecond))
-
-	if sample.Error != nil {
-		return notBefore
-	}
-
-	return minTime(maxTime(sample.Result.LastUpdateTime, notBefore), before)
 }
 
 // offlineSpans are the stretches in which the connectivity said the thermostat was offline. One that is not known is not offline.

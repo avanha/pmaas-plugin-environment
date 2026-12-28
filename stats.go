@@ -26,6 +26,8 @@ const (
 	RuntimeSource = "runtime"
 	// StateSource is what a thermostat's HVAC was doing in the requested range, as a row for each stretch of one state.
 	StateSource = "state"
+	// EcoSource is whether eco mode was on in the requested range, as a row for each stretch, like StateSource.
+	EcoSource = "eco"
 	// BatterySource is the battery level, when it was last renewed, and an estimate of how fast it is draining and when it will be empty.
 	BatterySource = "battery"
 )

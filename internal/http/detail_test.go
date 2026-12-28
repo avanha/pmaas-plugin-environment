@@ -352,6 +352,8 @@ func TestDetailPage_AThermostatHasSetpointsOnItsChartAStripAndTheTotalsOfItsHeat
 
 	for _, want := range []string{
 		`class="pmaas-strip detail-strip" data-url="` + path + `state"`,
+		`class="pmaas-strip detail-strip detail-strip-eco" data-url="` + path + `eco" data-states="off,eco" data-names="Not eco,Eco"`,
+		`<span class="strip-key eco"></span> Eco`,
 		`class="pmaas-stats detail-runtime" data-url="` + path + `runtime"`,
 		`data-stat="hvac_status" data-format="hvac"`, `data-stat="mode" data-format="mode"`, `data-stat="eco" data-format="eco"`, `data-stat="heat_setpoint"`, `data-stat="cool_setpoint"`, `data-stat="connectivity"`,
 		`data-stat="heating_seconds" data-format="duration"`, `data-stat="observed_seconds"`,
@@ -389,7 +391,7 @@ func TestDetailPage_AThermostatHasSetpointsOnItsChartAStripAndTheTotalsOfItsHeat
 	page.Reset()
 	mustRender(t, wireless, &page, spi.EntityDetail{EntityId: slashedId, Name: "Patio", Value: &thermometer.WirelessThermometer{}})
 
-	for _, unwanted := range []string{"detail-strip", "detail-runtime", "hvac_status", `data-stat="mode"`, `data-stat="eco"`, "heat_setpoint", "source=state", "source=runtime"} {
+	for _, unwanted := range []string{"detail-strip", "detail-runtime", "hvac_status", `data-stat="mode"`, `data-stat="eco"`, "heat_setpoint", "source=state", "source=eco", "source=runtime"} {
 		if strings.Contains(page.String(), unwanted) {
 			t.Errorf("a thermometer's page has %q:\n%s", unwanted, page.String())
 		}

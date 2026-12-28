@@ -78,6 +78,7 @@ func (p *plugin) registerDataSources() {
 		p.state.container.RegisterEntityDataSource(entityType, BatterySource, p.batteryDataSource)
 		p.state.container.RegisterEntityDataSource(entityType, RuntimeSource, p.runtimeDataSource)
 		p.state.container.RegisterEntityDataSource(entityType, StateSource, p.stateDataSource)
+		p.state.container.RegisterEntityDataSource(entityType, EcoSource, p.ecoDataSource)
 	}
 }
 

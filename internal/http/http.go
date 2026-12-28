@@ -252,7 +252,7 @@ func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory, w
 			if err := page.Instance.Execute(w, detailPage{
 				EntityId: detail.EntityId, Name: detail.Name, ClimatePath: spi.EntityDataPath(detail.EntityId, "climate"),
 				ClimateSeries: climateSeriesFor(thermostat), IsThermostat: thermostat,
-				StatePath: spi.EntityDataPath(detail.EntityId, "state"), RuntimePath: spi.EntityDataPath(detail.EntityId, "runtime"), HasSignal: withSignal, SignalPath: spi.EntityDataPath(detail.EntityId, "signal"),
+				StatePath: spi.EntityDataPath(detail.EntityId, "state"), EcoPath: spi.EntityDataPath(detail.EntityId, "eco"), RuntimePath: spi.EntityDataPath(detail.EntityId, "runtime"), HasSignal: withSignal, SignalPath: spi.EntityDataPath(detail.EntityId, "signal"),
 				SignalSeries: signalSeries, CurrentPath: spi.EntityDataPath(detail.EntityId, "current"),
 				PeriodPath: spi.EntityDataPath(detail.EntityId, "period"), DailyPath: spi.EntityDataPath(detail.EntityId, "daily"),
 				DailyColumns: dailyColumns, BatteryPath: spi.EntityDataPath(detail.EntityId, "battery"),
@@ -292,9 +292,10 @@ type detailPage struct {
 	SignalSeries string
 
 	// IsThermostat is whether the page is a thermostat's, which has its HVAC state, a strip of it, and the totals of its heating and
-	// cooling, from StatePath and RuntimePath.
+	// cooling, from StatePath and RuntimePath, and a strip of when eco mode was on, from EcoPath.
 	IsThermostat bool
 	StatePath    string
+	EcoPath      string
 	RuntimePath  string
 
 	// The sources of the numbers on the page: the live state, the high, low and average of the chosen period, a row for each day of it,
