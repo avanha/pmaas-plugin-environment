@@ -28,6 +28,32 @@ func hvacCode(status string) float64 {
 	return float64(hvacState(status))
 }
 
+// modeCode is the configured mode as a number the page reads: 0 off, 1 heat, 2 cool, 3 heat and cool. A mode that is not known has
+// none.
+func modeCode(mode string) (float64, bool) {
+	switch mode {
+	case "OFF":
+		return 0, true
+	case "HEAT":
+		return 1, true
+	case "COOL":
+		return 2, true
+	case "HEATCOOL":
+		return 3, true
+	default:
+		return 0, false
+	}
+}
+
+// ecoCode is whether eco mode is on, 1, or off, 0: anything but OFF is a kind of eco.
+func ecoCode(eco string) float64 {
+	if eco == "OFF" {
+		return 0
+	}
+
+	return 1
+}
+
 // hvacState is the state of a status as the thermostat reports it. A status that is not known is off, which is the one thing that
 // is certain about it: nothing was heating or cooling that this knows of.
 func hvacState(status string) int {

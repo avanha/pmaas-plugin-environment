@@ -11,6 +11,8 @@
             {{end}}
             {{if .IsThermostat}}
             <div class="stat-block"><span class="stat-label">System</span><span class="stat-value"><span data-stat="hvac_status" data-format="hvac"></span> <span class="stat-time">since <span data-stat="hvac_since" data-format="datetime-ago"></span></span></span></div>
+            <div class="stat-block"><span class="stat-label">Mode</span><span class="stat-value" data-stat="mode" data-format="mode"></span></div>
+            <div class="stat-block"><span class="stat-label">Eco mode</span><span class="stat-value" data-stat="eco" data-format="eco"></span></div>
             <div class="stat-block"><span class="stat-label">Heat setpoint</span><span class="stat-value" data-stat="heat_setpoint" data-format="temperature"></span></div>
             <div class="stat-block"><span class="stat-label">Cool setpoint</span><span class="stat-value" data-stat="cool_setpoint" data-format="temperature"></span></div>
             <div class="stat-block"><span class="stat-label">Connection</span><span class="stat-value"><span data-stat="connectivity" data-format="connectivity"></span> <span class="stat-time">since <span data-stat="connectivity_since" data-format="datetime-ago"></span></span></span></div>

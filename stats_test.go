@@ -515,3 +515,23 @@ func TestQueryBattery_AWholeListUsesTheNewestSamplesLevelForTheLastPoint(t *test
 		t.Errorf("%v %+v", err, response.Columns)
 	}
 }
+
+func TestCurrentResponse_ThermostatModeAndEcoAreCodesAndAnUnknownModeHasNone(t *testing.T) {
+	for mode, want := range map[string]float64{"OFF": 0, "HEAT": 1, "COOL": 2, "HEATCOOL": 3} {
+		response := currentResponse(thermometer.Live{HasReading: true, HasHvac: true, Mode: mode, EcoMode: "MANUAL_ECO"}, day)
+
+		if !near(column(response, "mode"), want) || !near(column(response, "eco"), 1) {
+			t.Errorf("%s: %+v", mode, response.Columns)
+		}
+	}
+
+	response := currentResponse(thermometer.Live{HasReading: true, HasHvac: true, Mode: "", EcoMode: "OFF"}, day)
+
+	if column(response, "mode") != nil || !near(column(response, "eco"), 0) {
+		t.Errorf("no mode, and eco off: %+v", response.Columns)
+	}
+
+	if column(currentResponse(thermometer.Live{HasReading: true, HasHvac: true}, day), "eco") != nil {
+		t.Error("no eco mode reported is no column")
+	}
+}

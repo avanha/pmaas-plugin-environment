@@ -147,6 +147,14 @@ func currentResponse(live thermometer.Live, at time.Time) spi.DataResponse {
 	if live.HasHvac {
 		values = append(values, scalar{"hvac_status", "", hvacCode(live.HvacStatus)})
 
+		if code, ok := modeCode(live.Mode); ok {
+			values = append(values, scalar{"mode", "", code})
+		}
+
+		if live.EcoMode != "" {
+			values = append(values, scalar{"eco", "", ecoCode(live.EcoMode)})
+		}
+
 		if !live.HvacStatusSince.IsZero() {
 			values = append(values, scalar{"hvac_since", "s", epochSeconds(live.HvacStatusSince)})
 		}

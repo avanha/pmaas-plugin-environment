@@ -41,6 +41,8 @@ type Live struct {
 	// HasHvac is whether the entity is a thermostat, with what follows. HvacStatus is "OFF", "HEATING" or "COOLING", since when (zero
 	// when not known). A setpoint is only there when it is known and the mode uses it.
 	HasHvac         bool
+	Mode            string
+	EcoMode         string
 	HvacStatus      string
 	HvacStatusSince time.Time
 	HasHeatSetpoint bool
@@ -125,6 +127,8 @@ func (t *Thermostat) Live() Live {
 	live := t.Thermometer.Live()
 
 	live.HasHvac = true
+	live.Mode = t.Mode
+	live.EcoMode = t.EcoMode
 	live.HvacStatus = t.HvacStatus
 	live.HvacStatusSince = t.HvacStatusSince
 	live.Connectivity = t.Connectivity
