@@ -312,10 +312,22 @@ func TestClimateDataSource_IsRegisteredForBothKindsOfEntity(t *testing.T) {
 
 	p.registerDataSources()
 
-	if !reflect.DeepEqual(container.sources[entities.WirelessThermometerType], []string{ClimateSource, SignalSource}) ||
-		!reflect.DeepEqual(container.sources[entities.ThermostatType], []string{ClimateSource}) {
-		t.Errorf("a wireless thermometer has climate and signal, and a thermostat, which has no battery or radio, has climate: %v",
-			container.sources)
+	for entityType, source := range map[reflect.Type]string{entities.WirelessThermometerType: SignalSource, entities.ThermostatType: ""} {
+		sources := container.sources[entityType]
+
+		if len(sources) == 0 || sources[0] != ClimateSource {
+			t.Errorf("every kind has the climate source: %v", sources)
+		}
+
+		has := false
+
+		for _, name := range sources {
+			has = has || name == SignalSource
+		}
+
+		if has != (source != "") {
+			t.Errorf("a wireless thermometer has a signal, and a thermostat, which has no battery or radio, has none: %v", container.sources)
+		}
 	}
 }
 

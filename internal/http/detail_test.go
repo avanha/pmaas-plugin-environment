@@ -94,7 +94,7 @@ func mustRender(t *testing.T, renderer spi.EntityRenderer, w io.Writer, entity a
 
 func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *testing.T) {
 	h := newTestHandler()
-	renderer, err := h.detailRendererFactory(h.wirelessThermometerRendererFactory, true)()
+	renderer, err := h.detailRendererFactory(h.wirelessThermometerRendererFactory, false)()
 
 	if err != nil {
 		t.Fatal(err)
@@ -109,6 +109,7 @@ func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *test
 
 	for _, want := range []string{
 		`class="environment-detail"`,
+		`class="detail-card"`,
 		`entity-environment-wireless-thermometer`,
 		`data-entity="` + slashedId + `"`,
 		`class="pmaas-chart"`,
@@ -141,6 +142,86 @@ func TestDetailRenderer_IsTheCardAndWhatThePageAddsAndHasTheStylesOfBoth(t *test
 
 	if !strings.Contains(styles, "css/wireless_thermometer.css") || !strings.Contains(styles, "css/detail.css") {
 		t.Errorf("the styles of the card and of the page: %v", renderer.Styles)
+	}
+}
+
+func TestDetailRenderer_AKindWithNoCardHasNoCardAndTheStylesOfThePage(t *testing.T) {
+	h := newTestHandler()
+	renderer, err := h.detailRendererFactory(nil, true)()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var page strings.Builder
+
+	mustRender(t, renderer, &page, spi.EntityDetail{EntityId: slashedId, Name: "Patio", Value: &thermometer.WirelessThermometer{}})
+
+	if strings.Contains(page.String(), "detail-card") || strings.Contains(page.String(), "entity-environment") {
+		t.Errorf("no card:\n%s", page.String())
+	}
+
+	if !strings.Contains(strings.Join(renderer.Styles, " "), "css/detail.css") {
+		t.Errorf("styles: %v", renderer.Styles)
+	}
+}
+
+func TestDetailPage_HasTheLivePanelThePeriodThePanelsOfTheDaysAndTheBatteryWhereTheEntityHasOne(t *testing.T) {
+	h := newTestHandler()
+	path := "/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source="
+
+	wireless, err := h.detailRendererFactory(nil, true)()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var page strings.Builder
+
+	mustRender(t, wireless, &page, spi.EntityDetail{EntityId: slashedId, Name: "Patio", Value: &thermometer.WirelessThermometer{}})
+
+	for _, want := range []string{
+		`class="pmaas-stats detail-now" data-url="` + path + `current" data-refresh="30"`,
+		`class="pmaas-stats detail-period" data-url="` + path + `period"`,
+		`class="pmaas-table detail-daily" data-url="` + path + `daily"`,
+		`class="pmaas-stats detail-battery" data-url="` + path + `battery" data-refresh="3600"`,
+		`data-stat="dew_point"`, `data-stat="battery"`, `data-stat="rssi_min"`, `data-stat="battery_days_left"`,
+	} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("the page does not have %q:\n%s", want, page.String())
+		}
+	}
+
+	// The columns of the table are JSON in an attribute.
+	attribute := page.String()[strings.Index(page.String(), `data-columns="`)+len(`data-columns="`):]
+	attribute = html.UnescapeString(attribute[:strings.Index(attribute, `"`)])
+
+	var columns []struct{ Name, Label, Format string }
+
+	if err := json.Unmarshal([]byte(attribute), &columns); err != nil || len(columns) != 7 || columns[0].Name != "time" || columns[0].Format != "day" ||
+		columns[1].Name != "temperature_min" || columns[6].Name != "humidity_max" {
+		t.Errorf("the table's columns: %v %q", err, attribute)
+	}
+
+	thermostat, err := h.detailRendererFactory(h.thermostatRendererFactory, false)()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	page.Reset()
+	mustRender(t, thermostat, &page, spi.EntityDetail{EntityId: slashedId, Name: "Hall", Value: &thermometer.Thermostat{}})
+
+	for _, want := range []string{"source=current", "source=period", "source=daily", `data-stat="dew_point"`} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("a thermostat page has %q:\n%s", want, page.String())
+		}
+	}
+
+	for _, unwanted := range []string{"source=battery", `data-stat="battery"`, `data-stat="rssi`, "detail-battery"} {
+		if strings.Contains(page.String(), unwanted) {
+			t.Errorf("a thermostat has no %q:\n%s", unwanted, page.String())
+		}
 	}
 }
 
@@ -200,7 +281,7 @@ func TestThermostatCard_EcoModeIsTheFirstOfTheModeIcons(t *testing.T) {
 func TestDetailPage_OnlyAWirelessThermometerHasTheBatteryAndSignalChart(t *testing.T) {
 	h := newTestHandler()
 
-	wireless, err := h.detailRendererFactory(h.wirelessThermometerRendererFactory, true)()
+	wireless, err := h.detailRendererFactory(nil, true)()
 
 	if err != nil {
 		t.Fatal(err)

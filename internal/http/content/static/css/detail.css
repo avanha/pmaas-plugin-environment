@@ -1,13 +1,82 @@
+/* The page is as wide as the window, with the numbers in blocks that wrap. Margins and not gap, which old browsers do not have. */
+.environment-detail {
+    padding: 0;
+}
+
 .environment-detail .detail-card {
     max-width: 24rem;
+    margin-bottom: 0.5rem;
 }
 
-.environment-detail .detail-history {
-    margin-top: 1rem;
+.environment-detail .detail-title {
+    font-size: 1.15rem;
+    font-weight: bold;
+    margin: 1.4rem 0 0.4rem;
+    padding-bottom: 0.2rem;
+    border-bottom: 1px solid #dee2e6;
 }
 
-.environment-detail .chart-title {
+.environment-detail .detail-subtitle {
     font-size: 1rem;
     font-weight: bold;
-    margin: 1.2rem 0 0.2rem;
+    margin: 0.9rem 0 0.2rem;
+}
+
+.environment-detail .stat-row {
+    display: flex;
+    flex-wrap: wrap;
+    margin: 0 -0.9rem 0 0;
+}
+
+.environment-detail .stat-block {
+    margin: 0.3rem 0.9rem 0.3rem 0;
+    min-width: 8.5rem;
+}
+
+.environment-detail .stat-block[data-empty="true"] {
+    display: none;
+}
+
+.environment-detail .stat-label {
+    display: block;
+    font-size: 0.8rem;
+    color: #6c757d;
+}
+
+.environment-detail .stat-value {
+    display: block;
+    font-size: 1.2rem;
+}
+
+.environment-detail .stat-time {
+    font-size: 0.8rem;
+    color: #6c757d;
+}
+
+.environment-detail .chart-table {
+    border-collapse: collapse;
+    width: 100%;
+}
+
+.environment-detail .chart-table th,
+.environment-detail .chart-table td {
+    padding: 0.25rem 0.6rem;
+    text-align: right;
+    border-bottom: 1px solid #eee;
+    white-space: nowrap;
+}
+
+.environment-detail .chart-table th:first-child,
+.environment-detail .chart-table td:first-child {
+    text-align: left;
+}
+
+.environment-detail .chart-table th {
+    font-size: 0.8rem;
+    color: #6c757d;
+    font-weight: normal;
+}
+
+.environment-detail .chart-table td.empty {
+    color: #adb5bd;
 }

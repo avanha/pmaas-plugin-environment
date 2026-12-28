@@ -57,6 +57,16 @@ func (p *plugin) registerDataSources() {
 
 	// A thermostat is not battery powered and has no radio signal to measure.
 	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, SignalSource, p.signalDataSource)
+
+	// What the detail page shows besides the charts.
+	for _, entityType := range []reflect.Type{entities.WirelessThermometerType, entities.ThermostatType} {
+		p.state.container.RegisterEntityDataSource(entityType, CurrentSource, p.currentDataSource)
+		p.state.container.RegisterEntityDataSource(entityType, DailySource, p.dailyDataSource)
+	}
+
+	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, PeriodSource, p.periodDataSource(true))
+	p.state.container.RegisterEntityDataSource(entities.ThermostatType, PeriodSource, p.periodDataSource(false))
+	p.state.container.RegisterEntityDataSource(entities.WirelessThermometerType, BatterySource, p.batteryDataSource)
 }
 
 // climateDataSource starts the query for the temperature and humidity of an entity. It runs on the plugin goroutine, where it finds
@@ -71,6 +81,16 @@ func (p *plugin) signalDataSource(entityId string, request spi.DataRequest) <-ch
 }
 
 func (p *plugin) startSeriesQuery(entityId string, request spi.DataRequest, specs []seriesSpec) <-chan spi.DataResult {
+	return p.startQuery(entityId, request, func(ctx context.Context, repo tracking.TrackableHistoryRepo) (spi.DataResponse, error) {
+		return querySeries(ctx, repo, request, specs)
+	})
+}
+
+// startQuery finds the entity and its repo on the plugin goroutine, and runs the query on a goroutine of its own that the plugin
+// waits for when it stops (see StartDataQuery).
+func (p *plugin) startQuery(
+	entityId string, request spi.DataRequest,
+	run func(ctx context.Context, repo tracking.TrackableHistoryRepo) (spi.DataResponse, error)) <-chan spi.DataResult {
 	holder, found := p.findHistoryHolder(entityId)
 
 	// A query started after Stop began could not be waited for.
@@ -88,20 +108,29 @@ func (p *plugin) startSeriesQuery(entityId string, request spi.DataRequest, spec
 		defer cancel()
 		defer stop()
 
-		return querySeries(ctx, repo, request, specs)
+		return run(ctx, repo)
 	})
 }
 
 // findHistoryHolder finds the entity with the PMAAS id among the entities this plugin hosts. It runs on the plugin goroutine.
 func (p *plugin) findHistoryHolder(pmaasEntityId string) (historyHolder, bool) {
+	tracked, found := p.findEntity(pmaasEntityId)
+
+	if !found {
+		return nil, false
+	}
+
+	holder, ok := tracked.(historyHolder)
+
+	return holder, ok
+}
+
+// findEntity finds the entity with the PMAAS id among the entities this plugin hosts. It runs on the plugin goroutine.
+func (p *plugin) findEntity(pmaasEntityId string) (any, bool) {
 	for _, tracked := range p.state.entities {
-		if tracked.GetPmaasEntityId() != pmaasEntityId {
-			continue
+		if tracked.GetPmaasEntityId() == pmaasEntityId {
+			return tracked, true
 		}
-
-		holder, ok := tracked.(historyHolder)
-
-		return holder, ok
 	}
 
 	return nil, false

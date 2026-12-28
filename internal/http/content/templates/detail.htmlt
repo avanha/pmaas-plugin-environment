@@ -1,9 +1,70 @@
 <div class="detail-history" data-entity="{{.EntityId | html}}">
+    <h3 class="detail-title">Now</h3>
+    <div class="pmaas-stats detail-now" data-url="{{.CurrentPath | html}}" data-refresh="30">
+        <div class="stat-row">
+            <div class="stat-block"><span class="stat-label">Temperature</span><span class="stat-value" data-stat="temperature" data-format="temperature"></span></div>
+            <div class="stat-block"><span class="stat-label">Humidity</span><span class="stat-value" data-stat="humidity" data-format="humidity"></span></div>
+            <div class="stat-block"><span class="stat-label">Dew point</span><span class="stat-value" data-stat="dew_point" data-format="temperature"></span></div>
+            {{if .HasSignal}}
+            <div class="stat-block"><span class="stat-label">Battery</span><span class="stat-value" data-stat="battery" data-format="percent"></span></div>
+            <div class="stat-block"><span class="stat-label">Signal</span><span class="stat-value" data-stat="rssi" data-format="rssi"></span></div>
+            {{end}}
+            <div class="stat-block"><span class="stat-label">Last reading</span><span class="stat-value" data-stat="reading_time" data-format="datetime-ago"></span></div>
+        </div>
+        <h4 class="detail-subtitle">Today</h4>
+        <div class="stat-row">
+            <div class="stat-block"><span class="stat-label">Temperature high</span><span class="stat-value"><span data-stat="today_temperature_max" data-format="temperature"></span> <span class="stat-time">at <span data-stat="today_temperature_max_time" data-format="clock"></span></span></span></div>
+            <div class="stat-block"><span class="stat-label">Temperature low</span><span class="stat-value"><span data-stat="today_temperature_min" data-format="temperature"></span> <span class="stat-time">at <span data-stat="today_temperature_min_time" data-format="clock"></span></span></span></div>
+            <div class="stat-block"><span class="stat-label">Humidity high</span><span class="stat-value"><span data-stat="today_humidity_max" data-format="humidity"></span> <span class="stat-time">at <span data-stat="today_humidity_max_time" data-format="clock"></span></span></span></div>
+            <div class="stat-block"><span class="stat-label">Humidity low</span><span class="stat-value"><span data-stat="today_humidity_min" data-format="humidity"></span> <span class="stat-time">at <span data-stat="today_humidity_min_time" data-format="clock"></span></span></span></div>
+        </div>
+    </div>
+
+    <h3 class="detail-title">History</h3>
     <div class="pmaas-chart-controls"></div>
-    <h3 class="chart-title">Temperature and humidity</h3>
+    <h4 class="detail-subtitle">Temperature and humidity</h4>
     <div class="pmaas-chart" data-url="{{.ClimatePath | html}}" data-default-range="24h" data-series="{{.ClimateSeries | html}}"></div>
     {{if .HasSignal}}
-    <h3 class="chart-title">Battery and signal strength</h3>
+    <h4 class="detail-subtitle">Battery and signal strength</h4>
     <div class="pmaas-chart" data-url="{{.SignalPath | html}}" data-default-range="24h" data-series="{{.SignalSeries | html}}"></div>
+    {{end}}
+
+    <h3 class="detail-title">This period</h3>
+    <div class="pmaas-stats detail-period" data-url="{{.PeriodPath | html}}">
+        <div class="stat-row">
+            <div class="stat-block"><span class="stat-label">Temperature high</span><span class="stat-value"><span data-stat="temperature_max" data-format="temperature"></span> <span class="stat-time">on <span data-stat="temperature_max_time" data-format="datetime"></span></span></span></div>
+            <div class="stat-block"><span class="stat-label">Temperature low</span><span class="stat-value"><span data-stat="temperature_min" data-format="temperature"></span> <span class="stat-time">on <span data-stat="temperature_min_time" data-format="datetime"></span></span></span></div>
+            <div class="stat-block"><span class="stat-label">Temperature average</span><span class="stat-value" data-stat="temperature_avg" data-format="temperature"></span></div>
+        </div>
+        <div class="stat-row">
+            <div class="stat-block"><span class="stat-label">Humidity high</span><span class="stat-value"><span data-stat="humidity_max" data-format="humidity"></span> <span class="stat-time">on <span data-stat="humidity_max_time" data-format="datetime"></span></span></span></div>
+            <div class="stat-block"><span class="stat-label">Humidity low</span><span class="stat-value"><span data-stat="humidity_min" data-format="humidity"></span> <span class="stat-time">on <span data-stat="humidity_min_time" data-format="datetime"></span></span></span></div>
+            <div class="stat-block"><span class="stat-label">Humidity average</span><span class="stat-value" data-stat="humidity_avg" data-format="humidity"></span></div>
+        </div>
+        {{if .HasSignal}}
+        <div class="stat-row">
+            <div class="stat-block"><span class="stat-label">Signal best</span><span class="stat-value" data-stat="rssi_max" data-format="rssi"></span></div>
+            <div class="stat-block"><span class="stat-label">Signal worst</span><span class="stat-value" data-stat="rssi_min" data-format="rssi"></span></div>
+            <div class="stat-block"><span class="stat-label">Signal average</span><span class="stat-value" data-stat="rssi_avg" data-format="rssi"></span></div>
+        </div>
+        {{end}}
+        <div class="stat-row">
+            <div class="stat-block"><span class="stat-label">Readings</span><span class="stat-value" data-stat="readings" data-format="count"></span></div>
+        </div>
+    </div>
+
+    <h3 class="detail-title">By day</h3>
+    <div class="pmaas-table detail-daily" data-url="{{.DailyPath | html}}" data-columns="{{.DailyColumns | html}}"></div>
+
+    {{if .HasSignal}}
+    <h3 class="detail-title">Battery</h3>
+    <div class="pmaas-stats detail-battery" data-url="{{.BatteryPath | html}}" data-refresh="3600">
+        <div class="stat-row">
+            <div class="stat-block"><span class="stat-label">Level</span><span class="stat-value" data-stat="battery_level" data-format="percent"></span></div>
+            <div class="stat-block"><span class="stat-label">Last renewed</span><span class="stat-value" data-stat="battery_renewed_time" data-format="datetime-ago"></span></div>
+            <div class="stat-block"><span class="stat-label">Drain, estimated</span><span class="stat-value" data-stat="battery_drain_per_day" data-format="per-month"></span></div>
+            <div class="stat-block"><span class="stat-label">Time left, estimated</span><span class="stat-value" data-stat="battery_days_left" data-format="days"></span></div>
+        </div>
+    </div>
     {{end}}
 </div>

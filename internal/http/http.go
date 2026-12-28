@@ -89,7 +89,7 @@ func (h *Handler) Init(container spi.IPMAASContainer, entityStore common.EntityS
 		reflect.TypeFor[thermometer.Thermostat](), h.thermostatRendererFactory)
 	// The page of an entity: its card, and what is known of it beyond the card. The charts come to it from the data sources.
 	container.RegisterEntityDetailRenderer(
-		reflect.TypeFor[thermometer.WirelessThermometer](), h.detailRendererFactory(h.wirelessThermometerRendererFactory, true))
+		reflect.TypeFor[thermometer.WirelessThermometer](), h.detailRendererFactory(nil, true))
 	container.RegisterEntityDetailRenderer(
 		reflect.TypeFor[thermometer.Thermostat](), h.detailRendererFactory(h.thermostatRendererFactory, false))
 }
@@ -200,15 +200,20 @@ func (h *Handler) thermostatRendererFactory() (spi.EntityRenderer, error) {
 	return spi.EntityRenderer{StreamingRenderFunc: renderer, Styles: compiledTemplate.Styles, Scripts: compiledTemplate.Scripts}, nil
 }
 
-// detailRendererFactory makes the factory of the detail renderer of an entity kind from the factory of its card renderer: the page
-// is the card, and below it what the page adds (see detailTemplate). The renderer is given a spi.EntityDetail.
+// detailRendererFactory makes the factory of the detail renderer of an entity kind. The page is what it adds (see detailTemplate),
+// and above that the card of the entity, if the kind has one worth showing: the factory of its card renderer is given, and a nil
+// one means a page with no card, since the page shows everything on the card and more. The renderer is given a spi.EntityDetail.
 // withSignal is whether the entity is a battery powered radio sensor, which has a chart of its battery and signal strength.
 func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory, withSignal bool) spi.EntityRendererFactory {
 	return func() (spi.EntityRenderer, error) {
-		card, err := cardFactory()
+		var card spi.EntityRenderer
 
-		if err != nil {
-			return spi.EntityRenderer{}, err
+		if cardFactory != nil {
+			var err error
+
+			if card, err = cardFactory(); err != nil {
+				return spi.EntityRenderer{}, err
+			}
 		}
 
 		page, err := h.container.GetTemplate(&detailTemplate)
@@ -224,22 +229,30 @@ func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory, w
 				return errors.New("item is not an instance of EntityDetail")
 			}
 
-			if _, err := io.WriteString(w, `<div class="environment-detail"><div class="detail-card">`); err != nil {
+			if _, err := io.WriteString(w, `<div class="environment-detail">`); err != nil {
 				return err
 			}
 
-			if err := card.StreamingRenderFunc(w, detail.Value); err != nil {
-				return err
-			}
+			if card.StreamingRenderFunc != nil {
+				if _, err := io.WriteString(w, `<div class="detail-card">`); err != nil {
+					return err
+				}
 
-			if _, err := io.WriteString(w, `</div>`); err != nil {
-				return err
+				if err := card.StreamingRenderFunc(w, detail.Value); err != nil {
+					return err
+				}
+
+				if _, err := io.WriteString(w, `</div>`); err != nil {
+					return err
+				}
 			}
 
 			if err := page.Instance.Execute(w, detailPage{
 				EntityId: detail.EntityId, Name: detail.Name, ClimatePath: spi.EntityDataPath(detail.EntityId, "climate"),
 				ClimateSeries: climateSeries, HasSignal: withSignal, SignalPath: spi.EntityDataPath(detail.EntityId, "signal"),
-				SignalSeries: signalSeries,
+				SignalSeries: signalSeries, CurrentPath: spi.EntityDataPath(detail.EntityId, "current"),
+				PeriodPath: spi.EntityDataPath(detail.EntityId, "period"), DailyPath: spi.EntityDataPath(detail.EntityId, "daily"),
+				DailyColumns: dailyColumns, BatteryPath: spi.EntityDataPath(detail.EntityId, "battery"),
 			}); err != nil {
 				return fmt.Errorf("unable to execute detail template: %w", err)
 			}
@@ -274,7 +287,27 @@ type detailPage struct {
 	HasSignal    bool
 	SignalPath   string
 	SignalSeries string
+
+	// The sources of the numbers on the page: the live state, the high, low and average of the chosen period, a row for each day of it,
+	// and, for a battery powered sensor, the battery's drain.
+	CurrentPath string
+	PeriodPath  string
+	DailyPath   string
+	BatteryPath string
+
+	// DailyColumns describes the table of days for the page's script, as JSON: the columns of the daily source to show, and how.
+	DailyColumns string
 }
+
+// dailyColumns are the columns of the table of days: the day, then the lowest, average and highest of the temperature and of the
+// humidity. A thermometer with no humidity has dashes in its columns.
+const dailyColumns = `[{"name":"time","label":"Day","format":"day"},` +
+	`{"name":"temperature_min","label":"Temp low","format":"temperature"},` +
+	`{"name":"temperature_avg","label":"Temp avg","format":"temperature"},` +
+	`{"name":"temperature_max","label":"Temp high","format":"temperature"},` +
+	`{"name":"humidity_min","label":"Humidity low","format":"humidity"},` +
+	`{"name":"humidity_avg","label":"Humidity avg","format":"humidity"},` +
+	`{"name":"humidity_max","label":"Humidity high","format":"humidity"}]`
 
 // signalSeries is the battery level, on the left axis, and the signal strength (RSSI), on the right, as the chart script reads them.
 const signalSeries = `[{"name":"battery","label":"Battery","color":"#1c7ed6","axis":"left"},` +
