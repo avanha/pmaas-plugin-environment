@@ -156,3 +156,26 @@
 .environment-detail .strip-legend .strip-key:first-child {
     margin-left: 0;
 }
+
+.environment-detail .chart-legend {
+    margin: 0.3rem 64px 0.4rem;
+    font-size: 0.8rem;
+    color: #6c757d;
+}
+
+.environment-detail .legend-box {
+    display: inline-block;
+    width: 0.8rem;
+    height: 0.8rem;
+    margin: 0 0.3rem 0 0.8rem;
+    vertical-align: middle;
+}
+
+.environment-detail .chart-legend .legend-box:first-child {
+    margin-left: 0;
+}
+
+.environment-detail .legend-note {
+    display: block;
+    margin-top: 0.2rem;
+}

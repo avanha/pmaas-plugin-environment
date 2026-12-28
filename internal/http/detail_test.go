@@ -298,12 +298,13 @@ func TestDetailPage_OnlyAWirelessThermometerHasTheBatteryAndSignalChart(t *testi
 		t.Errorf("the charts of a page share one set of controls:\n%s", page.String())
 	}
 
-	if strings.Count(page.String(), `class="pmaas-chart"`) != 2 ||
+	if strings.Count(page.String(), `class="pmaas-chart"`) != 3 ||
 		!strings.Contains(page.String(), `data-url="/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source=signal"`) {
-		t.Fatalf("a wireless thermometer's page has the climate chart and the signal chart:\n%s", page.String())
+		t.Fatalf("a wireless thermometer's page has the climate chart, the signal chart and the days:\n%s", page.String())
 	}
 
-	attribute := page.String()[strings.LastIndex(page.String(), `data-series="`)+len(`data-series="`):]
+	signal := page.String()[strings.Index(page.String(), "source=signal"):]
+	attribute := signal[strings.Index(signal, `data-series="`)+len(`data-series="`):]
 	attribute = html.UnescapeString(attribute[:strings.Index(attribute, `"`)])
 
 	var series []struct{ Name, Label, Color, Axis string }
@@ -323,8 +324,8 @@ func TestDetailPage_OnlyAWirelessThermometerHasTheBatteryAndSignalChart(t *testi
 	page.Reset()
 	mustRender(t, thermostat, &page, spi.EntityDetail{EntityId: slashedId, Name: "Hall", Value: &thermometer.Thermostat{}})
 
-	if strings.Count(page.String(), `class="pmaas-chart"`) != 1 || strings.Contains(page.String(), "source=signal") {
-		t.Errorf("a thermostat has no battery or radio, so only the climate chart:\n%s", page.String())
+	if strings.Count(page.String(), `class="pmaas-chart"`) != 2 || strings.Contains(page.String(), "source=signal") {
+		t.Errorf("a thermostat has no battery or radio, so only the climate chart and the days:\n%s", page.String())
 	}
 
 	if strings.Count(page.String(), "<div") != strings.Count(page.String(), "</div>") {
@@ -395,5 +396,74 @@ func TestDetailPage_AThermostatHasSetpointsOnItsChartAStripAndTheTotalsOfItsHeat
 		if strings.Contains(page.String(), unwanted) {
 			t.Errorf("a thermometer's page has %q:\n%s", unwanted, page.String())
 		}
+	}
+}
+
+func TestDailyChart_ATemperatureAndHumidityBarWithAnAverageAndForAThermostatTheTimeHeatingAndCooling(t *testing.T) {
+	type series struct {
+		Name, Style, Low, Axis, Scale, Convert string
+		Slot, Slots                            int
+		Note                                   *struct{ Column, Format string }
+	}
+
+	read := func(thermostat bool) []series {
+		var got []series
+
+		if err := json.Unmarshal([]byte(dailySeriesFor(thermostat)), &got); err != nil {
+			t.Fatalf("not JSON: %v\n%s", err, dailySeriesFor(thermostat))
+		}
+
+		return got
+	}
+
+	thermometer := read(false)
+
+	if len(thermometer) != 6 || thermometer[0].Name != "temperature_min" || thermometer[0].Style != "hidden" ||
+		thermometer[1].Name != "temperature_max" || thermometer[1].Style != "range" || thermometer[1].Low != "temperature_min" ||
+		thermometer[2].Name != "temperature_avg" || thermometer[2].Style != "tick" || thermometer[2].Convert != "temperature" ||
+		thermometer[3].Slot != 1 || thermometer[3].Axis != "right" || thermometer[5].Convert != "" {
+		t.Errorf("a thermometer has the temperature and the humidity: %+v", thermometer)
+	}
+
+	for _, s := range thermometer {
+		if s.Slots != 2 {
+			t.Errorf("two bars a day: %+v", s)
+		}
+	}
+
+	thermostat := read(true)
+
+	if len(thermostat) != 8 || thermostat[6].Name != "heating_pct" || thermostat[6].Slot != 2 || thermostat[6].Style != "bars" ||
+		thermostat[6].Scale != "percent" || thermostat[6].Note == nil || thermostat[6].Note.Column != "heating_seconds" ||
+		thermostat[7].Name != "cooling_pct" || thermostat[7].Slot != 3 || thermostat[7].Note.Column != "cooling_seconds" || thermostat[7].Slots != 4 {
+		t.Errorf("a thermostat also has the heating and the cooling: %+v", thermostat)
+	}
+
+	if !strings.Contains(dailyColumnsFor(true), `"heating_seconds"`) || strings.Contains(dailyColumnsFor(false), "heating") {
+		t.Error("only a thermostat has the time heating and cooling in its table")
+	}
+}
+
+func TestDetailPage_TheDaysAreATableForAShortRangeAndABarChartForALongOne(t *testing.T) {
+	h := newTestHandler()
+	renderer, err := h.detailRendererFactory(nil, false, true)()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var page strings.Builder
+
+	mustRender(t, renderer, &page, spi.EntityDetail{EntityId: "e", Name: "Hall", Value: &thermometer.Thermostat{}})
+
+	for _, want := range []string{`class="pmaas-switch" data-max-days="3"`, `data-view="short"`, `data-view="long"`, `data-day-bars="true"`, "heating_seconds"} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("the page does not have %q", want)
+		}
+	}
+
+	if strings.Index(page.String(), `data-view="short"`) > strings.Index(page.String(), `class="pmaas-table detail-daily"`) ||
+		strings.Index(page.String(), `class="pmaas-table detail-daily"`) > strings.Index(page.String(), `data-view="long"`) {
+		t.Error("the table is on the short side, which comes first")
 	}
 }

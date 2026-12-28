@@ -326,3 +326,97 @@ func TestHvacCode_OfflineOrUnknownStatusIsOff(t *testing.T) {
 		t.Error("codes")
 	}
 }
+
+func TestAddHvacDays_IsTheTimeHeatingAndCoolingOfEachDayAndItsShareOfTheWholeDay(t *testing.T) {
+	response := spi.DataResponse{Times: []float64{float64(day.Unix()), float64(day.Add(24 * time.Hour).Unix()), float64(day.Add(48 * time.Hour).Unix())}}
+	segments := []timeline.Segment{
+		seg(0, 6*60, stateOff), seg(6*60, 12*60, stateHeating), seg(12*60, 24*60+60, stateOff), seg(24*60+60, 24*60+120, stateCooling),
+		seg(24*60+120, 24*60+180, stateNoData), seg(24*60+180, 24*60+240, stateCooling),
+	}
+	bucket := tracking.Bucket{Width: 24 * time.Hour, CalendarDay: true, TimeZone: "UTC"}
+
+	got := addHvacDays(response, segments, bucket)
+	values := func(name string) []*float64 {
+		for _, c := range got.Columns {
+			if c.Name == name {
+				return c.Values
+			}
+		}
+		t.Fatalf("no column %s", name)
+		return nil
+	}
+
+	want := map[string][]float64{"heating_seconds": {6 * 3600, 0}, "cooling_seconds": {0, 2 * 3600}, "heating_pct": {25, 0}, "cooling_pct": {0, 2.0 / 24 * 100}}
+
+	for name, expected := range want {
+		v := values(name)
+
+		for i, e := range expected {
+			if v[i] == nil || math.Abs(*v[i]-e) > 1e-9 {
+				t.Errorf("%s[%d]: got %v, want %v", name, i, v[i], e)
+			}
+		}
+
+		if v[2] != nil {
+			t.Errorf("%s: a day with nothing observed has no value", name)
+		}
+	}
+}
+
+func TestAddHvacDays_ADayWithAClockChangeIsAsLongAsItWas(t *testing.T) {
+	zone, err := time.LoadLocation("America/Denver")
+
+	if err != nil {
+		t.Skip("no zone data")
+	}
+
+	start := time.Date(2026, 3, 8, 0, 0, 0, 0, zone)
+	response := spi.DataResponse{Times: []float64{float64(start.Unix())}}
+	segments := []timeline.Segment{{Start: start, End: start.Add(23 * time.Hour), State: stateHeating}}
+	got := addHvacDays(response, segments, tracking.Bucket{Width: 24 * time.Hour, CalendarDay: true, TimeZone: "America/Denver"})
+
+	if pct := *got.Columns[0].Values[0]; math.Abs(pct-100) > 1e-9 {
+		t.Errorf("heating all of a 23 hour day is all of it: %v", pct)
+	}
+}
+
+func TestQueryDaily_AThermostatHasHeatingAndCoolingAndTooManyChangesLeaveThemOut(t *testing.T) {
+	series := tracking.ResultOrError[tracking.Series]{Result: tracking.Series{
+		Times:   []time.Time{day},
+		Columns: []tracking.SeriesColumn{{Values: []any{18.0}}, {Values: []any{20.0}}, {Values: []any{23.0}}, {Values: []any{nil}}, {Values: []any{nil}}, {Values: []any{nil}}},
+	}}
+	repo := &dailyRepo{historyRepo: historyRepo{
+		status: status("OFF", change(60, "HEATING"), change(120, "OFF")), connectivity: noConnectivity(), rows: every(0, 24*60, 30),
+	}, series: series}
+
+	response, err := queryDaily(context.Background(), repo, climateRequest(day, day.Add(24*time.Hour), 100), true, day.Add(30*time.Hour))
+
+	if err != nil || len(response.Columns) != 3+4 {
+		t.Fatalf("%v %d columns", err, len(response.Columns))
+	}
+
+	if plain, _ := queryDaily(context.Background(), repo, climateRequest(day, day.Add(24*time.Hour), 100), false, day.Add(30*time.Hour)); len(plain.Columns) != 3 {
+		t.Errorf("a thermometer has no HVAC: %d columns", len(plain.Columns))
+	}
+
+	repo.status = tracking.ResultOrError[tracking.Transitions]{Result: tracking.Transitions{Truncated: true}}
+	response, err = queryDaily(context.Background(), repo, climateRequest(day, day.Add(24*time.Hour), 100), true, day.Add(30*time.Hour))
+
+	if err != nil || len(response.Columns) != 3 {
+		t.Errorf("too many changes leave the times out, not fail the days: %v, %d columns", err, len(response.Columns))
+	}
+}
+
+// dailyRepo is a history repo that also has the rows of a range grouped by day.
+type dailyRepo struct {
+	historyRepo
+	series tracking.ResultOrError[tracking.Series]
+}
+
+func (r *dailyRepo) Range(ctx context.Context, query tracking.RangeQuery) tracking.ResultOrError[tracking.Series] {
+	if query.Bucket.Width > 0 || query.Bucket.CalendarDay {
+		return r.series
+	}
+
+	return r.historyRepo.Range(ctx, query)
+}

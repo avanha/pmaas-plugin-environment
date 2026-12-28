@@ -178,8 +178,10 @@ func (p *plugin) periodDataSource(entityId string, request spi.DataRequest) <-ch
 }
 
 func (p *plugin) dailyDataSource(entityId string, request spi.DataRequest) <-chan spi.DataResult {
+	thermostat := p.kindOf(entityId) == kindThermostat
+
 	return p.startQuery(entityId, request, func(ctx context.Context, repo tracking.TrackableHistoryRepo) (spi.DataResponse, error) {
-		return queryDaily(ctx, repo, request)
+		return queryDaily(ctx, repo, request, thermostat, time.Now())
 	})
 }
 
@@ -390,8 +392,9 @@ var dailyAggregates = []tracking.Aggregate{
 }
 
 // queryDaily reads a row for each calendar day of the range, in the zone of the request, or each 24 hours if the zone has no name a
-// database can use.
-func queryDaily(ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest) (spi.DataResponse, error) {
+// database can use. For a thermostat each day also has the time its HVAC heated and cooled (see addHvacDays).
+func queryDaily(
+	ctx context.Context, repo tracking.TrackableHistoryRepo, request spi.DataRequest, thermostat bool, now time.Time) (spi.DataResponse, error) {
 	if repo == nil {
 		return spi.DataResponse{}, nil
 	}
@@ -418,5 +421,24 @@ func queryDaily(ctx context.Context, repo tracking.TrackableHistoryRepo, request
 		return spi.DataResponse{}, nil
 	}
 
-	return seriesResponse(result.Result, dailySpecs), nil
+	response := seriesResponse(result.Result, dailySpecs)
+
+	if !thermostat || len(response.Times) == 0 {
+		return response, nil
+	}
+
+	segments, err := hvacTimeline(ctx, repo, request, now)
+
+	switch {
+	case ctx.Err() != nil:
+		return spi.DataResponse{}, ctx.Err()
+	case errors.Is(err, spi.ErrDataBadRequest):
+		// A range with more changes than can be added up has its days without the times, and not as an error: the rest of them are
+		// still what it was asked for.
+		return response, nil
+	case err != nil:
+		return spi.DataResponse{}, err
+	}
+
+	return addHvacDays(response, segments, bucket), nil
 }

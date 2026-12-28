@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/avanha/pmaas-plugin-environment/internal/common"
@@ -255,7 +256,7 @@ func (h *Handler) detailRendererFactory(cardFactory spi.EntityRendererFactory, w
 				StatePath: spi.EntityDataPath(detail.EntityId, "state"), EcoPath: spi.EntityDataPath(detail.EntityId, "eco"), RuntimePath: spi.EntityDataPath(detail.EntityId, "runtime"), HasSignal: withSignal, SignalPath: spi.EntityDataPath(detail.EntityId, "signal"),
 				SignalSeries: signalSeries, CurrentPath: spi.EntityDataPath(detail.EntityId, "current"),
 				PeriodPath: spi.EntityDataPath(detail.EntityId, "period"), DailyPath: spi.EntityDataPath(detail.EntityId, "daily"),
-				DailyColumns: dailyColumns, BatteryPath: spi.EntityDataPath(detail.EntityId, "battery"),
+				DailyColumns: dailyColumnsFor(thermostat), DailySeries: dailySeriesFor(thermostat), BatteryPath: spi.EntityDataPath(detail.EntityId, "battery"),
 			}); err != nil {
 				return fmt.Errorf("unable to execute detail template: %w", err)
 			}
@@ -306,7 +307,9 @@ type detailPage struct {
 	BatteryPath string
 
 	// DailyColumns describes the table of days for the page's script, as JSON: the columns of the daily source to show, and how.
+	// DailySeries describes the chart of days, which is shown instead of the table for a longer range.
 	DailyColumns string
+	DailySeries  string
 }
 
 // thermostatClimateSeries is the climate of a thermostat: the setpoints are dashed step lines on the temperature's own scale, a heat
@@ -324,15 +327,67 @@ func climateSeriesFor(thermostat bool) string {
 	return climateSeries
 }
 
-// dailyColumns are the columns of the table of days: the day, then the lowest, average and highest of the temperature and of the
-// humidity. A thermometer with no humidity has dashes in its columns.
-const dailyColumns = `[{"name":"time","label":"Day","format":"day"},` +
-	`{"name":"temperature_min","label":"Temp low","format":"temperature"},` +
-	`{"name":"temperature_avg","label":"Temp avg","format":"temperature"},` +
-	`{"name":"temperature_max","label":"Temp high","format":"temperature"},` +
-	`{"name":"humidity_min","label":"Humidity low","format":"humidity"},` +
-	`{"name":"humidity_avg","label":"Humidity avg","format":"humidity"},` +
-	`{"name":"humidity_max","label":"Humidity high","format":"humidity"}]`
+// dailyColumnsFor are the columns of the table of days: the day, then the lowest, average and highest of the temperature and of the
+// humidity, and for a thermostat how long it heated and cooled. A thermometer with no humidity has dashes in its columns.
+func dailyColumnsFor(thermostat bool) string {
+	columns := `[{"name":"time","label":"Day","format":"day"},` +
+		`{"name":"temperature_min","label":"Temp low","format":"temperature"},` +
+		`{"name":"temperature_avg","label":"Temp avg","format":"temperature"},` +
+		`{"name":"temperature_max","label":"Temp high","format":"temperature"},` +
+		`{"name":"humidity_min","label":"Humidity low","format":"humidity"},` +
+		`{"name":"humidity_avg","label":"Humidity avg","format":"humidity"},` +
+		`{"name":"humidity_max","label":"Humidity high","format":"humidity"}`
+
+	if thermostat {
+		columns += `,{"name":"heating_seconds","label":"Time heating","format":"duration"},` +
+			`{"name":"cooling_seconds","label":"Time cooling","format":"duration"}`
+	}
+
+	return columns + `]`
+}
+
+// dailySeriesFor is the chart of days, which has the bars of each day side by side: the temperature and the humidity, each a bar from
+// its lowest to its highest with a tick at its average, and for a thermostat the time it heated and cooled as a share of the day, so
+// that the same height is the same time on every day, even on today, which is not over. The temperature is on the left axis, and the
+// rest, which are all percents, share the right one. The lowest values are hidden series: they are the bottoms of the bars, which are
+// the highest values, and the tooltip has them.
+func dailySeriesFor(thermostat bool) string {
+	slots := 2
+
+	if thermostat {
+		slots = 4
+	}
+
+	series := []string{
+		dailyRange("temperature", "Temperature", "#1c7ed6", "left", "temperature", 0, slots, true),
+		dailyRange("humidity", "Humidity", "#e8590c", "right", "percent", 1, slots, false),
+	}
+
+	if thermostat {
+		series = append(series,
+			`{"name":"heating_pct","label":"Heating","color":"#e03131","axis":"right","scale":"percent","style":"bars","slot":2,"slots":4,`+
+				`"note":{"column":"heating_seconds","format":"duration"}}`,
+			`{"name":"cooling_pct","label":"Cooling","color":"#0c8599","axis":"right","scale":"percent","style":"bars","slot":3,"slots":4,`+
+				`"note":{"column":"cooling_seconds","format":"duration"}}`)
+	}
+
+	return "[" + strings.Join(series, ",") + "]"
+}
+
+// dailyRange is the three series of a bar from the lowest to the highest value of a day with a tick at its average.
+func dailyRange(name string, label string, color string, axis string, scale string, slot int, slots int, convert bool) string {
+	conversion := ""
+
+	if convert {
+		conversion = `,"convert":"temperature"`
+	}
+
+	common := fmt.Sprintf(`"color":%q,"axis":%q,"scale":%q,"slot":%d,"slots":%d%s`, color, axis, scale, slot, slots, conversion)
+
+	return fmt.Sprintf(`{"name":"%s_min","label":"%s low","style":"hidden",%s},`, name, label, common) +
+		fmt.Sprintf(`{"name":"%s_max","label":"%s high","style":"range","low":"%s_min",%s},`, name, label, name, common) +
+		fmt.Sprintf(`{"name":"%s_avg","label":"%s average","style":"tick",%s}`, name, label, common)
+}
 
 // signalSeries is the battery level, on the left axis, and the signal strength (RSSI), on the right, as the chart script reads them.
 const signalSeries = `[{"name":"battery","label":"Battery","color":"#1c7ed6","axis":"left"},` +

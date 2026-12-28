@@ -248,3 +248,88 @@ func offlineSpans(transitions tracking.Transitions, from time.Time, end time.Tim
 
 	return offline
 }
+
+// addHvacDays adds to a response of days (a row at the start of each) how long the HVAC heated and cooled on each, as seconds and as a
+// share of the day, which is the whole of it (23 to 25 hours with a clock change, and all of today even though it is not over, so that a
+// bar means the same share of a day across a chart). A day in which none of the HVAC's time was observed has no value, which is not the
+// same as none heating.
+func addHvacDays(response spi.DataResponse, segments []timeline.Segment, bucket tracking.Bucket) spi.DataResponse {
+	n := len(response.Times)
+	heatingSeconds, coolingSeconds := make([]*float64, n), make([]*float64, n)
+	heatingShare, coolingShare := make([]*float64, n), make([]*float64, n)
+
+	for i, seconds := range response.Times {
+		start := time.Unix(int64(seconds), 0)
+		end := nextDayStart(start, bucket)
+
+		if !end.After(start) {
+			end = start.Add(24 * time.Hour)
+		}
+
+		var heating, cooling, observed time.Duration
+
+		for _, segment := range segments {
+			overlap := overlapOf(segment.Start, segment.End, start, end)
+
+			if overlap <= 0 || segment.State == stateNoData {
+				continue
+			}
+
+			observed += overlap
+
+			switch segment.State {
+			case stateHeating:
+				heating += overlap
+			case stateCooling:
+				cooling += overlap
+			}
+		}
+
+		if observed == 0 {
+			continue
+		}
+
+		day := end.Sub(start).Seconds()
+		h, c := heating.Seconds(), cooling.Seconds()
+		hs, cs, hp, cp := h, c, h/day*100, c/day*100
+
+		heatingSeconds[i], coolingSeconds[i], heatingShare[i], coolingShare[i] = &hs, &cs, &hp, &cp
+	}
+
+	response.Columns = append(response.Columns,
+		spi.DataColumn{Name: "heating_pct", Unit: "%", Values: heatingShare},
+		spi.DataColumn{Name: "cooling_pct", Unit: "%", Values: coolingShare},
+		spi.DataColumn{Name: "heating_seconds", Unit: "s", Values: heatingSeconds},
+		spi.DataColumn{Name: "cooling_seconds", Unit: "s", Values: coolingSeconds})
+
+	return response
+}
+
+// nextDayStart is where the day that starts at the time ends: the next midnight in the bucket's zone, or 24 hours later for a bucket
+// that is not a calendar day.
+func nextDayStart(start time.Time, bucket tracking.Bucket) time.Time {
+	if bucket.CalendarDay {
+		if zone, err := time.LoadLocation(bucket.TimeZone); err == nil {
+			local := start.In(zone)
+
+			return time.Date(local.Year(), local.Month(), local.Day()+1, 0, 0, 0, 0, zone)
+		}
+	}
+
+	return start.Add(bucket.Width)
+}
+
+// overlapOf is how much of one stretch is in another.
+func overlapOf(startA time.Time, endA time.Time, startB time.Time, endB time.Time) time.Duration {
+	start, end := startA, endA
+
+	if startB.After(start) {
+		start = startB
+	}
+
+	if endB.Before(end) {
+		end = endB
+	}
+
+	return end.Sub(start)
+}

@@ -232,7 +232,7 @@ func TestQueryDaily_IsARowForEachDayInTheZoneOfTheRequestAndLeavesOutHumidityTha
 
 	request := climateRequest(day, day.Add(48*time.Hour), 100)
 	request.Location = time.FixedZone("Denver", -7*3600)
-	response, err := queryDaily(context.Background(), repo, request)
+	response, err := queryDaily(context.Background(), repo, request, false, day)
 
 	if err != nil {
 		t.Fatal(err)
@@ -256,7 +256,7 @@ func TestQueryDaily_IsARowForEachDayInTheZoneOfTheRequestAndLeavesOutHumidityTha
 	repo.queries = nil
 	request.Location = time.Local
 
-	if _, err := queryDaily(context.Background(), repo, request); err != nil || repo.queries[0].Bucket.CalendarDay || repo.queries[0].Bucket.Width != 24*time.Hour {
+	if _, err := queryDaily(context.Background(), repo, request, false, day); err != nil || repo.queries[0].Bucket.CalendarDay || repo.queries[0].Bucket.Width != 24*time.Hour {
 		t.Errorf("%v %+v", err, repo.queries)
 	}
 }
