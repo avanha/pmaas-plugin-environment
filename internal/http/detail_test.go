@@ -298,12 +298,16 @@ func TestDetailPage_OnlyAWirelessThermometerHasTheBatteryAndSignalChart(t *testi
 		t.Errorf("the charts of a page share one set of controls:\n%s", page.String())
 	}
 
-	if strings.Count(page.String(), `class="pmaas-chart"`) != 3 ||
+	if strings.Count(page.String(), `class="pmaas-chart"`) != 2 ||
 		!strings.Contains(page.String(), `data-url="/entity/github.com%2Favanha%2Fpmaas-plugin-environment_environment_Thermostat_1/data?source=signal"`) {
-		t.Fatalf("a wireless thermometer's page has the climate chart, the signal chart and the days:\n%s", page.String())
+		t.Fatalf("a wireless thermometer's page has the climate chart and the signal chart, and the days only as a table:\n%s", page.String())
 	}
 
 	signal := page.String()[strings.Index(page.String(), "source=signal"):]
+	if strings.Contains(page.String(), "pmaas-switch") || strings.Contains(page.String(), "data-day-bars") {
+		t.Error("a thermometer shows its days only as a table")
+	}
+
 	attribute := signal[strings.Index(signal, `data-series="`)+len(`data-series="`):]
 	attribute = html.UnescapeString(attribute[:strings.Index(attribute, `"`)])
 
@@ -399,44 +403,21 @@ func TestDetailPage_AThermostatHasSetpointsOnItsChartAStripAndTheTotalsOfItsHeat
 	}
 }
 
-func TestDailyChart_AThermostatHasTheShareOfTheDayItHeatedAndCooledAndAThermometerItsTemperatureAndHumidity(t *testing.T) {
-	type series struct {
-		Name, Style, Low, Axis, Scale, Convert string
-		Slot, Slots                            int
-		Note                                   *struct{ Column, Format string }
+func TestDailyChart_AThermostatHasTheShareOfTheDayItHeatedAndCooled(t *testing.T) {
+	var got []struct {
+		Name, Style, Axis, Scale string
+		Slot, Slots              int
+		Note                     *struct{ Column, Format string }
 	}
 
-	read := func(thermostat bool) []series {
-		var got []series
-
-		if err := json.Unmarshal([]byte(dailySeriesFor(thermostat)), &got); err != nil {
-			t.Fatalf("not JSON: %v\n%s", err, dailySeriesFor(thermostat))
-		}
-
-		return got
+	if err := json.Unmarshal([]byte(dailySeriesFor()), &got); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, dailySeriesFor())
 	}
 
-	thermometer := read(false)
-
-	if len(thermometer) != 6 || thermometer[0].Name != "temperature_min" || thermometer[0].Style != "hidden" ||
-		thermometer[1].Name != "temperature_max" || thermometer[1].Style != "range" || thermometer[1].Low != "temperature_min" ||
-		thermometer[2].Name != "temperature_avg" || thermometer[2].Style != "tick" || thermometer[2].Convert != "temperature" ||
-		thermometer[3].Slot != 1 || thermometer[3].Axis != "right" || thermometer[5].Convert != "" {
-		t.Errorf("a thermometer has the temperature and the humidity: %+v", thermometer)
-	}
-
-	for _, s := range thermometer {
-		if s.Slots != 2 {
-			t.Errorf("two bars a day: %+v", s)
-		}
-	}
-
-	thermostat := read(true)
-
-	if len(thermostat) != 2 || thermostat[0].Name != "heating_pct" || thermostat[0].Slot != 0 || thermostat[0].Style != "bars" ||
-		thermostat[0].Scale != "percent" || thermostat[0].Axis != "left" || thermostat[0].Note == nil || thermostat[0].Note.Column != "heating_seconds" ||
-		thermostat[1].Name != "cooling_pct" || thermostat[1].Slot != 1 || thermostat[1].Slots != 2 || thermostat[1].Note.Column != "cooling_seconds" {
-		t.Errorf("a thermostat has only the share of the day it heated and cooled: %+v", thermostat)
+	if len(got) != 2 || got[0].Name != "heating_pct" || got[0].Slot != 0 || got[0].Style != "bars" ||
+		got[0].Scale != "percent" || got[0].Axis != "left" || got[0].Note == nil || got[0].Note.Column != "heating_seconds" ||
+		got[1].Name != "cooling_pct" || got[1].Slot != 1 || got[1].Slots != 2 || got[1].Note.Column != "cooling_seconds" {
+		t.Errorf("a thermostat has only the share of the day it heated and cooled: %+v", got)
 	}
 
 	if !strings.Contains(dailyColumnsFor(true), `"heating_seconds"`) || strings.Contains(dailyColumnsFor(false), "heating") {
