@@ -9,6 +9,7 @@ import (
 
 	"github.com/avanha/pmaas-spi"
 	"github.com/avanha/pmaas-spi/environment"
+	"github.com/avanha/pmaas-spi/timeline"
 	"github.com/avanha/pmaas-spi/tracking"
 )
 
@@ -91,7 +92,7 @@ func change(minutes int, value any) tracking.Transition {
 	return tracking.Transition{Time: at(minutes), Value: value}
 }
 
-func timelineOf(t *testing.T, repo *historyRepo, fromMinutes int, toMinutes int) []segment {
+func timelineOf(t *testing.T, repo *historyRepo, fromMinutes int, toMinutes int) []timeline.Segment {
 	t.Helper()
 
 	segments, err := hvacTimeline(context.Background(), repo, climateRequest(at(fromMinutes), at(toMinutes), 100), at(10000))
@@ -103,15 +104,17 @@ func timelineOf(t *testing.T, repo *historyRepo, fromMinutes int, toMinutes int)
 	return segments
 }
 
-func seg(from int, to int, state int) segment { return segment{at(from), at(to), state} }
+func seg(from int, to int, state int) timeline.Segment {
+	return timeline.Segment{Start: at(from), End: at(to), State: state}
+}
 
-func equalSegments(a []segment, b []segment) bool {
+func equalSegments(a []timeline.Segment, b []timeline.Segment) bool {
 	if len(a) != len(b) {
 		return false
 	}
 
 	for i := range a {
-		if !a[i].start.Equal(b[i].start) || !a[i].end.Equal(b[i].end) || a[i].state != b[i].state {
+		if !a[i].Start.Equal(b[i].Start) || !a[i].End.Equal(b[i].End) || a[i].State != b[i].State {
 			return false
 		}
 	}
@@ -126,7 +129,7 @@ func TestHvacTimeline_FollowsTheStatusFromItsStartThroughItsChanges(t *testing.T
 	}
 
 	got := timelineOf(t, repo, 0, 200)
-	want := []segment{seg(0, 60, stateOff), seg(60, 90, stateHeating), seg(90, 150, stateOff), seg(150, 200, stateCooling)}
+	want := []timeline.Segment{seg(0, 60, stateOff), seg(60, 90, stateHeating), seg(90, 150, stateOff), seg(150, 200, stateCooling)}
 
 	if !equalSegments(got, want) {
 		t.Errorf("got %v, want %v", got, want)
@@ -136,7 +139,7 @@ func TestHvacTimeline_FollowsTheStatusFromItsStartThroughItsChanges(t *testing.T
 func TestHvacTimeline_BeforeTheFirstKnownStatusIsNoData(t *testing.T) {
 	repo := &historyRepo{status: status(nil, change(60, "HEATING")), connectivity: noConnectivity(), rows: every(0, 100, 30)}
 
-	if got, want := timelineOf(t, repo, 0, 100), []segment{seg(0, 60, stateNoData), seg(60, 100, stateHeating)}; !equalSegments(got, want) {
+	if got, want := timelineOf(t, repo, 0, 100), []timeline.Segment{seg(0, 60, stateNoData), seg(60, 100, stateHeating)}; !equalSegments(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
@@ -155,7 +158,7 @@ func TestHvacTimeline_ASilenceLongerThanAStatusHoldsAndTheTimeTheThermostatWasOf
 	}
 
 	got := timelineOf(t, repo, 0, 400)
-	want := []segment{
+	want := []timeline.Segment{
 		seg(0, 100, stateHeating), seg(100, 110, stateNoData), seg(110, 120, stateHeating), seg(120, 135, stateOff),
 		seg(135, 300, stateNoData), seg(300, 400, stateOff),
 	}
@@ -169,7 +172,7 @@ func TestHvacTimeline_ARowBeforeTheRangeStillHoldsIntoIt(t *testing.T) {
 	// The newest row is 30 minutes before the range, so its status holds for 45 minutes of it.
 	repo := &historyRepo{status: status("OFF"), connectivity: noConnectivity(), rows: []time.Time{at(-30)}}
 
-	if got, want := timelineOf(t, repo, 0, 100), []segment{seg(0, 45, stateOff), seg(45, 100, stateNoData)}; !equalSegments(got, want) {
+	if got, want := timelineOf(t, repo, 0, 100), []timeline.Segment{seg(0, 45, stateOff), seg(45, 100, stateNoData)}; !equalSegments(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
@@ -177,7 +180,7 @@ func TestHvacTimeline_ARowBeforeTheRangeStillHoldsIntoIt(t *testing.T) {
 func TestHvacTimeline_NoRowAtAllIsNoData(t *testing.T) {
 	repo := &historyRepo{status: status("OFF"), connectivity: noConnectivity()}
 
-	if got, want := timelineOf(t, repo, 0, 100), []segment{seg(0, 100, stateNoData)}; !equalSegments(got, want) {
+	if got, want := timelineOf(t, repo, 0, 100), []timeline.Segment{seg(0, 100, stateNoData)}; !equalSegments(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
@@ -186,7 +189,7 @@ func TestHvacTimeline_EndsAtNowForARangeThatEndsLater(t *testing.T) {
 	repo := &historyRepo{status: status("COOLING"), connectivity: noConnectivity(), rows: every(0, 500, 30)}
 	segments, err := hvacTimeline(context.Background(), repo, climateRequest(at(0), at(500), 100), at(200))
 
-	if err != nil || !equalSegments(segments, []segment{seg(0, 200, stateCooling)}) {
+	if err != nil || !equalSegments(segments, []timeline.Segment{seg(0, 200, stateCooling)}) {
 		t.Errorf("%v %v", err, segments)
 	}
 }
@@ -285,7 +288,7 @@ func TestEcoTimeline_IsWhenEcoModeWasOnAndOffAndNotKnown(t *testing.T) {
 	}
 
 	got, err := ecoTimeline(context.Background(), repo, climateRequest(at(0), at(200), 100), at(1000))
-	want := []segment{seg(0, 20, stateNoData), seg(20, 60, stateOff), seg(60, 90, stateEco), seg(90, 200, stateOff)}
+	want := []timeline.Segment{seg(0, 20, stateNoData), seg(20, 60, stateOff), seg(60, 90, stateEco), seg(90, 200, stateOff)}
 
 	if err != nil || !equalSegments(got, want) {
 		t.Errorf("%v got %v, want %v", err, got, want)
@@ -306,21 +309,15 @@ func TestEcoState_AnythingButOffIsEcoAndNothingReportedIsNotKnown(t *testing.T) 
 	}
 }
 
-func TestOfflineSpansAndSubtract_AnUnknownConnectivityIsNotOfflineAndSpansAreCutExactly(t *testing.T) {
+func TestOfflineSpans_AnUnknownConnectivityIsNotOffline(t *testing.T) {
 	if got := offlineSpans(tracking.Transitions{}, at(0), at(100)); len(got) != 0 {
 		t.Errorf("unknown is not offline: %v", got)
 	}
 
 	offline := offlineSpans(status(int64(environment.ConnectivityOffline), change(30, int64(environment.ConnectivityOnline)), change(80, int64(environment.ConnectivityOffline))).Result, at(0), at(100))
 
-	if len(offline) != 2 || offline[0] != (span{at(0), at(30)}) || offline[1] != (span{at(80), at(100)}) {
+	if len(offline) != 2 || offline[0] != (timeline.Span{Start: at(0), End: at(30)}) || offline[1] != (timeline.Span{Start: at(80), End: at(100)}) {
 		t.Errorf("offline: %v", offline)
-	}
-
-	cut := subtractSpans([]span{{at(0), at(100)}}, []span{{at(10), at(20)}, {at(90), at(120)}})
-
-	if len(cut) != 2 || cut[0] != (span{at(0), at(10)}) || cut[1] != (span{at(20), at(90)}) {
-		t.Errorf("cut: %v", cut)
 	}
 }
 
